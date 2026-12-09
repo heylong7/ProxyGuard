@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag to publish (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Test & Build Static Linux Binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run unit and integration tests
+        run: go test -race ./...
+
+      - name: Cross-compile static Linux binaries (amd64 & arm64)
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="${INPUT_TAG}"
+            [[ "$VERSION" == v* ]] || VERSION="v${VERSION}"
+          fi
+          echo "RELEASE_TAG=${VERSION}" >> "$GITHUB_ENV"
+
+          COMMIT="${GITHUB_SHA::7}"
+          LDFLAGS="-s -w -X proxy-guard/internal/buildinfo.Version=${VERSION} -X proxy-guard/internal/buildinfo.Commit=${COMMIT} -X proxy-guard/internal/buildinfo.DefaultRepo=${GITHUB_REPOSITORY}"
+
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" \
+              go build -trimpath -ldflags "${LDFLAGS}" \
+              -o "dist/proxy-guard-linux-${ARCH}" ./cmd/proxy-guard
+          done
+
+          (
+            cd dist
+            sha256sum proxy-guard-linux-amd64 proxy-guard-linux-arm64 > checksums.txt
+            cat checksums.txt
+          )
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxy-guard-linux-dist
+          path: |
+            dist/proxy-guard-linux-amd64
+            dist/proxy-guard-linux-arm64
+            dist/checksums.txt
+
+      - name: Publish GitHub Release
+        if: env.RELEASE_TAG != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            dist/proxy-guard-linux-amd64
+            dist/proxy-guard-linux-arm64
+            dist/checksums.txt

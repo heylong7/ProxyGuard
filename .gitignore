@@ -1,0 +1,31 @@
+# Local build artifacts
+/proxy-guard
+/proxy-guard.exe
+/dist/
+
+# Local runtime data, databases, secrets, logs & backups
+/config.yaml
+*.local.yaml
+*.local.yml
+*.local.json
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.age
+*.tmp
+*.bak
+*.log
+*.tar.gz
+!/testdata/**
+
+# Development, architecture & AI agent documents (local only, never push to remote)
+AGENTS.md
+CLAUDE.md
+GLOSSARY.md
+GLOSSARY-MAP.md
+/.scratch/
+/scratch/
+/docs/
+/deploy/POC_ACCEPTANCE_HANDBOOK.md
