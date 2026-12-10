@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"proxy-guard/internal/buildinfo"
@@ -42,8 +43,8 @@ func runInteractiveMenu(ctx context.Context, deps Deps) error {
 		fmt.Fprintf(deps.Stdout, "  %sProxyGuard 管理面板 (pg)%s  [%s]\n", ansiBold, ansiReset, buildinfo.Version)
 		fmt.Fprintf(deps.Stdout, "  sing-box    : %s\n", colorStatusBadge(sbState))
 		if cfgErr == nil {
-			fmt.Fprintf(deps.Stdout, "  proxy-guard : %s  | 用户: %d | 中转: %d\n",
-				colorStatusBadge(pgState), len(cfg.Users), len(cfg.Relays))
+			fmt.Fprintf(deps.Stdout, "  proxy-guard : %s  | 用户: %d | 中转: %d | TG管理员: %d\n",
+				colorStatusBadge(pgState), len(cfg.Users), len(cfg.Relays), len(cfg.Telegram.AdminIDs))
 		} else {
 			fmt.Fprintf(deps.Stdout, "  proxy-guard : %s  | %s尚未完成初始化配置%s\n",
 				colorStatusBadge(pgState), ansiYellow, ansiReset)
@@ -51,7 +52,7 @@ func runInteractiveMenu(ctx context.Context, deps Deps) error {
 		fmt.Fprintf(deps.Stdout, "%s────────────────────────────────────────────────────────%s\n", ansiCyan, ansiReset)
 		fmt.Fprintf(deps.Stdout, "  %s1.%s 用户管理   (查看 / 添加 / 删除 / 导出链接 & 出站 JSON)\n", ansiYellow, ansiReset)
 		fmt.Fprintf(deps.Stdout, "  %s2.%s 中转管理   (查看 / 添加 / 删除 / ufw 白名单同步)\n", ansiYellow, ansiReset)
-		fmt.Fprintf(deps.Stdout, "  %s3.%s Telegram   (配置或修改 Bot Token 与管理员 ID)\n", ansiYellow, ansiReset)
+		fmt.Fprintf(deps.Stdout, "  %s3.%s Telegram   (查看名单 / 添加或删除管理员 ID / 设置 Token)\n", ansiYellow, ansiReset)
 		fmt.Fprintf(deps.Stdout, "  %s4.%s 编辑配置   (调起编辑器修改完整 config.yaml 并自动校验)\n", ansiYellow, ansiReset)
 		fmt.Fprintf(deps.Stdout, "  %s5.%s 服务与维护 (状态详情 / 重启 / 日志 / 预检修复 / 加密备份)\n", ansiYellow, ansiReset)
 		fmt.Fprintf(deps.Stdout, "  %s6.%s 更新与卸载 (在线更新版本 / 不断流彻底卸载)\n", ansiYellow, ansiReset)
@@ -107,9 +108,14 @@ func runInteractiveMenu(ctx context.Context, deps Deps) error {
 }
 
 func menuUsers(ctx context.Context, r *bufio.Reader, deps Deps) error {
+	cfg, cfgErr := config.LoadFile(deps.DefaultConfig)
+
 	fmt.Fprintf(deps.Stdout, "\n%s[用户管理]%s\n", ansiBold, ansiReset)
+	if cfgErr == nil {
+		fmt.Fprintf(deps.Stdout, "  %s\n", formatExistingUsersLine(cfg))
+	}
 	fmt.Fprintf(deps.Stdout, "  %s1.%s 查看全部用户与分享链接 (URI)\n", ansiYellow, ansiReset)
-	fmt.Fprintf(deps.Stdout, "  %s2.%s 添加用户 (支持同端口多 UUID / 多入站选择)\n", ansiYellow, ansiReset)
+	fmt.Fprintf(deps.Stdout, "  %s2.%s 添加用户 (支持同端口多 UUID / 密码 / 多入站选择)\n", ansiYellow, ansiReset)
 	fmt.Fprintf(deps.Stdout, "  %s3.%s 删除用户\n", ansiYellow, ansiReset)
 	fmt.Fprintf(deps.Stdout, "  %s4.%s 导出 sing-box 标准出站 JSON 片段\n", ansiYellow, ansiReset)
 	fmt.Fprintf(deps.Stdout, "  %s0.%s 返回上级菜单\n", ansiYellow, ansiReset)
@@ -122,9 +128,8 @@ func menuUsers(ctx context.Context, r *bufio.Reader, deps Deps) error {
 	case "1":
 		return runURLCmd(ctx, nil, deps)
 	case "2":
-		cfg, err := config.LoadFile(deps.DefaultConfig)
-		if err != nil {
-			return err
+		if cfgErr != nil {
+			return cfgErr
 		}
 		inbounds, err := singbox.ScanProxyInbounds(cfg.SingBox.MainConfig, cfg.SingBox.ConfDir, cfg.SingBox.GuardConfigOutput)
 		if err != nil {
@@ -141,6 +146,7 @@ func menuUsers(ctx context.Context, r *bufio.Reader, deps Deps) error {
 			}
 		}
 
+		fmt.Fprintln(deps.Stdout, formatExistingUsersLine(cfg))
 		fmt.Fprint(deps.Stdout, "请输入要添加的用户名 (多个用空格分隔): ")
 		namesLine, lineEOF := menuReadLine(r)
 		names := strings.Fields(namesLine)
@@ -162,31 +168,47 @@ func menuUsers(ctx context.Context, r *bufio.Reader, deps Deps) error {
 			}
 		}
 
-		customUUID := ""
+		customUUID, customPwd := "", ""
 		if len(names) == 1 && !lineEOF && !eof {
-			fmt.Fprint(deps.Stdout, "指定 UUID (直接回车自动生成): ")
-			customUUID, _ = menuReadLine(r)
+			needsUUID, needsPwd := inboundCredentialNeeds(inbounds, managedTags, targetTags)
+			if needsUUID {
+				fmt.Fprint(deps.Stdout, "指定 UUID (直接回车自动生成): ")
+				customUUID, _ = menuReadLine(r)
+			}
+			if needsPwd {
+				fmt.Fprint(deps.Stdout, "指定密码 (直接回车自动生成): ")
+				customPwd, _ = menuReadLine(r)
+			}
 		}
-
-		args := append([]string(nil), names...)
-		if len(targetTags) > 0 {
-			args = append(args, "--inbound", strings.Join(targetTags, ","))
-		}
-		if strings.TrimSpace(customUUID) != "" {
-			args = append(args, "--uuid", strings.TrimSpace(customUUID))
-		}
-		return runAddUserCmd(ctx, args, deps)
+		return executeAddUsers(
+			ctx,
+			deps.DefaultConfig,
+			names,
+			targetTags,
+			strings.TrimSpace(customUUID),
+			strings.TrimSpace(customPwd),
+			"",
+			false,
+			deps,
+		)
 
 	case "3":
+		if cfgErr != nil {
+			return cfgErr
+		}
+		fmt.Fprintln(deps.Stdout, formatExistingUsersLine(cfg))
 		fmt.Fprint(deps.Stdout, "请输入要删除的用户名 (多个用空格分隔): ")
 		namesLine, _ := menuReadLine(r)
 		names := strings.Fields(namesLine)
 		if len(names) == 0 {
 			return nil
 		}
-		return runDelUserCmd(ctx, names, deps)
+		return executeDelUsers(ctx, deps.DefaultConfig, names, deps)
 
 	case "4":
+		if cfgErr == nil {
+			fmt.Fprintln(deps.Stdout, formatExistingUsersLine(cfg))
+		}
 		fmt.Fprint(deps.Stdout, "指定用户名 (直接回车导出全部用户): ")
 		u, _ := menuReadLine(r)
 		args := []string{"--json"}
@@ -200,8 +222,49 @@ func menuUsers(ctx context.Context, r *bufio.Reader, deps Deps) error {
 	}
 }
 
+func inboundCredentialNeeds(inbounds []singbox.DiscoveredInbound, managedTags, targetTags []string) (needsUUID, needsPwd bool) {
+	selected := targetTags
+	if len(selected) == 0 {
+		selected = managedTags
+	}
+	for _, inb := range inbounds {
+		if !slices.Contains(selected, inb.Tag) {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(inb.Type)) {
+		case "vless", "vmess":
+			needsUUID = true
+		case "hysteria2", "trojan", "shadowsocks":
+			needsPwd = true
+		case "tuic":
+			needsUUID = true
+			needsPwd = true
+		}
+	}
+	if !needsUUID && !needsPwd {
+		needsUUID = true
+	}
+	return needsUUID, needsPwd
+}
+
+func formatExistingRelaysLine(cfg *config.Config) string {
+	if cfg == nil || len(cfg.Relays) == 0 {
+		return "当前现有中转 (0): (无)"
+	}
+	items := make([]string, 0, len(cfg.Relays))
+	for _, rel := range cfg.Relays {
+		items = append(items, fmt.Sprintf("%s(%s)", rel.Name, strings.Join(rel.IPs, ",")))
+	}
+	return fmt.Sprintf("当前现有中转 (%d): %s", len(cfg.Relays), strings.Join(items, ", "))
+}
+
 func menuRelays(ctx context.Context, r *bufio.Reader, deps Deps) error {
+	cfg, cfgErr := config.LoadFile(deps.DefaultConfig)
+
 	fmt.Fprintf(deps.Stdout, "\n%s[中转管理]%s\n", ansiBold, ansiReset)
+	if cfgErr == nil {
+		fmt.Fprintf(deps.Stdout, "  %s\n", formatExistingRelaysLine(cfg))
+	}
 	fmt.Fprintf(deps.Stdout, "  %s1.%s 查看当前中转列表\n", ansiYellow, ansiReset)
 	fmt.Fprintf(deps.Stdout, "  %s2.%s 添加或更新中转机\n", ansiYellow, ansiReset)
 	fmt.Fprintf(deps.Stdout, "  %s3.%s 删除中转机\n", ansiYellow, ansiReset)
@@ -215,6 +278,9 @@ func menuRelays(ctx context.Context, r *bufio.Reader, deps Deps) error {
 	case "1":
 		return runRelayCmd(ctx, []string{"list"}, deps)
 	case "2":
+		if cfgErr == nil {
+			fmt.Fprintln(deps.Stdout, formatExistingRelaysLine(cfg))
+		}
 		fmt.Fprint(deps.Stdout, "中转机名称 (例如 中转A): ")
 		name, _ := menuReadLine(r)
 		if name == "" {
@@ -246,6 +312,9 @@ func menuRelays(ctx context.Context, r *bufio.Reader, deps Deps) error {
 		return nil
 
 	case "3":
+		if cfgErr == nil {
+			fmt.Fprintln(deps.Stdout, formatExistingRelaysLine(cfg))
+		}
 		fmt.Fprint(deps.Stdout, "请输入要删除的中转机名称: ")
 		name, _ := menuReadLine(r)
 		if name == "" {
@@ -265,18 +334,108 @@ func menuRelays(ctx context.Context, r *bufio.Reader, deps Deps) error {
 }
 
 func menuTelegram(ctx context.Context, r *bufio.Reader, deps Deps) error {
-	fmt.Fprintf(deps.Stdout, "\n%s[Telegram Bot 配置]%s\n", ansiBold, ansiReset)
-	fmt.Fprint(deps.Stdout, "请输入 Bot Token (输入 clear 清空禁用，直接回车返回): ")
-	tok, _ := menuReadLine(r)
-	if tok == "" {
+	cfg, err := config.LoadFile(deps.DefaultConfig)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(deps.Stdout, "\n%s[Telegram 管理]%s\n", ansiBold, ansiReset)
+	fmt.Fprintf(deps.Stdout, "  Bot Token            : %s\n", ops.MaskBotToken(cfg.Telegram.BotToken))
+	fmt.Fprintf(deps.Stdout, "  现有 TG 管理员名单 (%d): %s\n", len(cfg.Telegram.AdminIDs), ops.FormatAdminIDs(cfg.Telegram.AdminIDs))
+	fmt.Fprintf(deps.Stdout, "  %s1.%s 查看当前 Telegram 配置与名单\n", ansiYellow, ansiReset)
+	fmt.Fprintf(deps.Stdout, "  %s2.%s 添加 TG 管理员 ID (加入名单)\n", ansiYellow, ansiReset)
+	fmt.Fprintf(deps.Stdout, "  %s3.%s 删除 TG 管理员 ID (移出名单)\n", ansiYellow, ansiReset)
+	fmt.Fprintf(deps.Stdout, "  %s4.%s 设置 / 更换 Bot Token (及管理员名单)\n", ansiYellow, ansiReset)
+	fmt.Fprintf(deps.Stdout, "  %s5.%s 清空并禁用 Telegram 推送\n", ansiYellow, ansiReset)
+	fmt.Fprintf(deps.Stdout, "  %s0.%s 返回上级菜单\n", ansiYellow, ansiReset)
+	fmt.Fprint(deps.Stdout, "请选择 [0-5]: ")
+
+	sub, _ := menuReadLine(r)
+	switch sub {
+	case "", "0":
 		return nil
+	case "1":
+		fmt.Fprintln(deps.Stdout, formatExistingTGLine(cfg))
+		return nil
+
+	case "2":
+		fmt.Fprintf(deps.Stdout, "现有 TG 管理员名单 (%d): %s\n", len(cfg.Telegram.AdminIDs), ops.FormatAdminIDs(cfg.Telegram.AdminIDs))
+		tokOpt := ""
+		if strings.TrimSpace(cfg.Telegram.BotToken) == "" {
+			fmt.Fprint(deps.Stdout, "当前尚未配置 Bot Token，请先输入 Bot Token (直接回车取消): ")
+			tokLine, _ := menuReadLine(r)
+			if tokLine == "" {
+				return nil
+			}
+			tokOpt = tokLine
+		}
+		fmt.Fprint(deps.Stdout, "请输入要加入的 TG 管理员数字 ID (多个用逗号或空格分隔): ")
+		idLine, _ := menuReadLine(r)
+		if idLine == "" {
+			return nil
+		}
+		return executeTGAdd(ctx, deps.DefaultConfig, tokOpt, idLine, deps)
+
+	case "3":
+		fmt.Fprintf(deps.Stdout, "现有 TG 管理员名单 (%d): %s\n", len(cfg.Telegram.AdminIDs), ops.FormatAdminIDs(cfg.Telegram.AdminIDs))
+		if len(cfg.Telegram.AdminIDs) == 0 {
+			fmt.Fprintln(deps.Stdout, "当前未配置任何 TG 管理员 ID。")
+			return nil
+		}
+		fmt.Fprint(deps.Stdout, "请输入要删除的 TG 管理员数字 ID (多个用逗号或空格分隔): ")
+		idLine, _ := menuReadLine(r)
+		if idLine == "" {
+			return nil
+		}
+		return executeTGDel(ctx, deps.DefaultConfig, idLine, deps)
+
+	case "4":
+		fmt.Fprintln(deps.Stdout, formatExistingTGLine(cfg))
+		fmt.Fprint(deps.Stdout, "请输入 Bot Token (直接回车取消): ")
+		tok, _ := menuReadLine(r)
+		if tok == "" {
+			return nil
+		}
+		var ids []int64
+		if len(cfg.Telegram.AdminIDs) > 0 {
+			fmt.Fprintf(deps.Stdout, "请输入管理员数字 ID (多个用逗号分隔，直接回车保留现有名单 [%s]): ", ops.FormatAdminIDs(cfg.Telegram.AdminIDs))
+			adm, _ := menuReadLine(r)
+			if adm == "" {
+				ids = append([]int64(nil), cfg.Telegram.AdminIDs...)
+			} else {
+				parsed, err := ops.ParseAdminIDs(adm)
+				if err != nil {
+					return err
+				}
+				ids = parsed
+			}
+		} else {
+			fmt.Fprint(deps.Stdout, "请输入管理员数字 ID (多个用逗号分隔): ")
+			adm, _ := menuReadLine(r)
+			parsed, err := ops.ParseAdminIDs(adm)
+			if err != nil {
+				return err
+			}
+			ids = parsed
+		}
+		if err := ops.UpdateTelegram(ctx, deps.DefaultConfig, tok, ids, deps.Runner); err != nil {
+			return err
+		}
+		fmt.Fprintf(deps.Stdout, "✓ Telegram 配置已更新 | 现有 TG 管理员名单 (%d): %s，proxy-guard 已无感重启 (sing-box 零断连)。\n",
+			len(ids), ops.FormatAdminIDs(ids))
+		return nil
+
+	case "5":
+		fmt.Fprintln(deps.Stdout, formatExistingTGLine(cfg))
+		if err := ops.UpdateTelegram(ctx, deps.DefaultConfig, "", nil, deps.Runner); err != nil {
+			return err
+		}
+		fmt.Fprintln(deps.Stdout, "✓ 已清空 Telegram 配置并无感重启 proxy-guard。")
+		return nil
+
+	default:
+		return fmt.Errorf("无效选项 %q", sub)
 	}
-	if strings.EqualFold(tok, "clear") {
-		return runTGCmd(ctx, []string{"--clear"}, deps)
-	}
-	fmt.Fprint(deps.Stdout, "请输入管理员数字 ID (多个用逗号分隔): ")
-	adm, _ := menuReadLine(r)
-	return runTGCmd(ctx, []string{"--token", tok, "--admin", adm}, deps)
 }
 
 func menuServiceAndOps(ctx context.Context, r *bufio.Reader, deps Deps) error {

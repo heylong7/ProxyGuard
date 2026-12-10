@@ -58,6 +58,31 @@ func TestNICTrackerBillingModesCycleAndRetention(t *testing.T) {
 		t.Fatalf("unexpected post-reset cycle: cycle=%s start=%s next=%s", cycle2, start2, next2)
 	}
 
+	// End-of-month clamping for reset_day=31 across non-leap Feb (28d), leap Feb (29d), and 30-day April:
+	// - 2026-02-15 -> cycle 2026-01 (Jan 31 -> Feb 28)
+	cJan, sJan, nJan := hostmetrics.BillingCycleBounds(time.Date(2026, 2, 15, 10, 0, 0, 0, loc), 31, loc)
+	if cJan != "2026-01" || sJan.Month() != 1 || sJan.Day() != 31 || nJan.Month() != 2 || nJan.Day() != 28 {
+		t.Fatalf("reset_day=31 mid-Feb 2026: got cycle=%s start=%s next=%s", cJan, sJan, nJan)
+	}
+	// - 2026-02-28 00:00 -> cycle 2026-02 (Feb 28 -> Mar 31), and start-1h maps seamlessly back to 2026-01!
+	cFeb, sFeb, nFeb := hostmetrics.BillingCycleBounds(time.Date(2026, 2, 28, 0, 0, 0, 0, loc), 31, loc)
+	if cFeb != "2026-02" || sFeb.Month() != 2 || sFeb.Day() != 28 || nFeb.Month() != 3 || nFeb.Day() != 31 {
+		t.Fatalf("reset_day=31 on 2026-02-28: got cycle=%s start=%s next=%s", cFeb, sFeb, nFeb)
+	}
+	prevC, prevS, prevE := hostmetrics.BillingCycleBounds(sFeb.Add(-time.Hour), 31, loc)
+	if prevC != "2026-01" || !prevS.Equal(sJan) || !prevE.Equal(sFeb) {
+		t.Fatalf("reset_day=31 prev-cycle continuity broken: cycle=%s [%s, %s)", prevC, prevS, prevE)
+	}
+	// - Leap year 2028-02-28 is still in 2028-01 cycle (resets on Feb 29); 2028-02-29 starts 2028-02 cycle
+	cLeapPre, _, nLeapPre := hostmetrics.BillingCycleBounds(time.Date(2028, 2, 28, 18, 0, 0, 0, loc), 31, loc)
+	if cLeapPre != "2028-01" || nLeapPre.Month() != 2 || nLeapPre.Day() != 29 {
+		t.Fatalf("reset_day=31 leap 2028-02-28: got cycle=%s next=%s", cLeapPre, nLeapPre)
+	}
+	cApr, sApr, nApr := hostmetrics.BillingCycleBounds(time.Date(2026, 4, 30, 8, 0, 0, 0, loc), 31, loc)
+	if cApr != "2026-04" || sApr.Month() != 4 || sApr.Day() != 30 || nApr.Month() != 5 || nApr.Day() != 31 {
+		t.Fatalf("reset_day=31 on 2026-04-30: got cycle=%s start=%s next=%s", cApr, sApr, nApr)
+	}
+
 	// 4. SQLite rollup + retention cleanup boundaries (bans preserved permanently!)
 	st, err := store.Open(filepath.Join(t.TempDir(), "pg.db"))
 	if err != nil {

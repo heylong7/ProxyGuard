@@ -60,7 +60,9 @@ bash <(wget -qO- https://github.com/heylong7/ProxyGuard/raw/main/install.sh)
 curl -fsSL https://github.com/heylong7/ProxyGuard/raw/main/install.sh | bash
 ```
 
-**首次安装**自动识别 `/etc/sing-box/bin/sing-box` 内核与版本、默认外网网卡、当前 SSH 端口、代理入站端口（自动剔除 SSH 端口）、系统时区，并自动生成 32 字节随机 Clash API 密钥。同时备份原 `/etc/sing-box` 配置。
+**首次安装**自动识别 `/etc/sing-box/bin/sing-box` 内核与版本、默认外网网卡、当前 SSH 端口、代理入站端口（自动剔除 SSH 端口）、系统时区，并自动生成 32 字节随机 Clash API 密钥。同时备份原 `/etc/sing-box` 配置。默认端口 9090。
+
+> 安装向导配置用户，中转（无中转直接回车跳过），tg bot，流量计费方式和每月重置日。
 
 ## 快捷命令
 
@@ -85,7 +87,7 @@ pg info                     # (缩写pg i) 查看服务状态、端口、中转�
 pg relay                    # (缩写pg r) 查看当前中转机列表
 pg r add Relay-1 198.51.100.10 # 添加中转
 pg r del Relay-1        # 删除中转
-pg tg                       # 交互式配置或更新 Telegram Bot Token 与管理员 ID
+pg tg                       # 交互式管理 Telegram Bot Token 与管理员 ID 名单 (亦支持 pg tg add/del <ID>)
 pg edit                     # (缩写:pg e) 调起编辑器修改完整 config.yaml 
 ```
 
@@ -135,7 +137,7 @@ llm:
 **默认上下文窗口 10 轮，超过阈值 128 kb 后保留 user message 和 assistant message，将旧工具调用压缩为骨架，ttl 20 分钟**。这些阈值未暴露在 config。
 
 > [!warning] 
-LLM 采用异步实现，不影响 slash command 处理和告警推送。采用白名单 Tool registry，均为只读，无 Shell 权限，仅允许读取白名单脱敏日志，同时返回结果用 <untrusted_data> 包裹。对于封禁等操作需人工确认。
+LLM 采用异步实现，不影响 slash command 处理和告警推送。采用白名单 Tool registry，均为只读，无 Shell 权限，仅允许读取白名单脱敏日志，同时返回结果用 `<untrusted_data>` 包裹。对于封禁等操作需人工确认。
 
 ## License
 

@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +59,110 @@ func UpdateTelegram(ctx context.Context, configPath, botToken string, adminIDs [
 		return err
 	}
 	return RestartServicesMinimal(ctx, false, runner)
+}
+
+// AddTelegramAdmins appends one or more numeric Telegram admin IDs (optionally
+// setting or updating botTokenOpt if non-empty), persists config.yaml, and
+// restarts ONLY proxy-guard.
+func AddTelegramAdmins(ctx context.Context, configPath, botTokenOpt string, addIDs []int64, runner sys.CommandRunner) ([]int64, error) {
+	if len(addIDs) == 0 {
+		return nil, errors.New("至少需要填写一个要添加的管理员数字 ID")
+	}
+	for _, id := range addIDs {
+		if id <= 0 {
+			return nil, fmt.Errorf("无效的管理员数字 ID %d (必须为正整数)", id)
+		}
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if tok := strings.TrimSpace(botTokenOpt); tok != "" {
+		cfg.Telegram.BotToken = tok
+	}
+	if strings.TrimSpace(cfg.Telegram.BotToken) == "" {
+		return nil, errors.New("尚未配置 Telegram Bot Token，请先设置 Bot Token")
+	}
+	for _, id := range addIDs {
+		if !slices.Contains(cfg.Telegram.AdminIDs, id) {
+			cfg.Telegram.AdminIDs = append(cfg.Telegram.AdminIDs, id)
+		}
+	}
+	if err := config.SaveFile(configPath, cfg); err != nil {
+		return nil, err
+	}
+	if err := RestartServicesMinimal(ctx, false, runner); err != nil {
+		return nil, err
+	}
+	return append([]int64(nil), cfg.Telegram.AdminIDs...), nil
+}
+
+// RemoveTelegramAdmins removes one or more numeric Telegram admin IDs from
+// config.yaml, ensuring at least one admin ID remains while BotToken is active,
+// and restarts ONLY proxy-guard.
+func RemoveTelegramAdmins(ctx context.Context, configPath string, removeIDs []int64, runner sys.CommandRunner) ([]int64, error) {
+	if len(removeIDs) == 0 {
+		return nil, errors.New("至少需要填写一个要删除的管理员数字 ID")
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(cfg.Telegram.AdminIDs) == 0 {
+		return nil, errors.New("当前未配置任何 Telegram 管理员 ID")
+	}
+	for _, id := range removeIDs {
+		if !slices.Contains(cfg.Telegram.AdminIDs, id) {
+			return nil, fmt.Errorf("管理员 ID %d 不在当前 TG 名单中 (%s)", id, FormatAdminIDs(cfg.Telegram.AdminIDs))
+		}
+	}
+	var remaining []int64
+	for _, id := range cfg.Telegram.AdminIDs {
+		if !slices.Contains(removeIDs, id) {
+			remaining = append(remaining, id)
+		}
+	}
+	if strings.TrimSpace(cfg.Telegram.BotToken) != "" && len(remaining) == 0 {
+		return nil, errors.New("已启用 Bot Token 时至少需要保留 1 个管理员 ID（如需停用 Telegram 推送请执行 pg tg clear）")
+	}
+	cfg.Telegram.AdminIDs = remaining
+	if err := config.SaveFile(configPath, cfg); err != nil {
+		return nil, err
+	}
+	if err := RestartServicesMinimal(ctx, false, runner); err != nil {
+		return nil, err
+	}
+	return append([]int64(nil), cfg.Telegram.AdminIDs...), nil
+}
+
+// MaskBotToken returns a safe summary of a Telegram Bot Token without exposing secrets.
+func MaskBotToken(token string) string {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return "未配置"
+	}
+	if prefix, secret, ok := strings.Cut(tok, ":"); ok && prefix != "" {
+		if len(secret) > 3 {
+			return fmt.Sprintf("已配置 (%s:%s***)", prefix, secret[:3])
+		}
+		return fmt.Sprintf("已配置 (%s:***)", prefix)
+	}
+	if len(tok) > 6 {
+		return fmt.Sprintf("已配置 (%s***)", tok[:3])
+	}
+	return "已配置 (***)"
+}
+
+// FormatAdminIDs renders a human-readable comma-separated list of Telegram admin IDs.
+func FormatAdminIDs(ids []int64) string {
+	if len(ids) == 0 {
+		return "(无)"
+	}
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, strconv.FormatInt(id, 10))
+	}
+	return strings.Join(parts, ", ")
 }
 
 type EditOptions struct {

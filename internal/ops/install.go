@@ -25,11 +25,13 @@ type InstallOptions struct {
 	LogrotatePath   string
 	Discover        singbox.DiscoverOptions
 
-	NonInteractive bool
-	TGToken        string
-	TGAdminIDs     []int64
-	RelaySpecs     []string
-	RelaySyncUFW   bool
+	NonInteractive  bool
+	BillingMode     string
+	BillingResetDay int
+	TGToken         string
+	TGAdminIDs      []int64
+	RelaySpecs      []string
+	RelaySyncUFW    bool
 
 	Stdin    io.Reader
 	Stdout   io.Writer
@@ -79,13 +81,19 @@ func RunInstall(ctx context.Context, opts InstallOptions) (*InstallResult, error
 		return nil, err
 	}
 
-	// Step 2: Telegram Bot configuration (skippable with Enter).
+	// Step 2: Traffic billing mode & monthly reset_day selection.
+	billingCfg, err := runStepBilling(opts, reader)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 3: Telegram Bot configuration (skippable with Enter).
 	tgCfg, err := runStepTelegram(opts, reader)
 	if err != nil {
 		return nil, err
 	}
 
-	// Step 3: Relay IP mapping & optional pg-relay UFW allow (skippable with Enter).
+	// Step 4: Relay IP mapping & optional pg-relay UFW allow (skippable with Enter).
 	relays, ufwRelayIPs, err := runStepRelays(opts, reader)
 	if err != nil {
 		return nil, err
@@ -103,10 +111,7 @@ func RunInstall(ctx context.Context, opts InstallOptions) (*InstallResult, error
 		SSHPort:      env.SSHPort,
 		ProxyPorts:   env.ProxyPorts,
 		Timezone:     env.Timezone,
-		Billing: config.BillingConfig{
-			Mode:     config.BillingModeInPlusOut,
-			ResetDay: 1,
-		},
+		Billing:      billingCfg,
 		SingBox: config.SingBoxConfig{
 			Binary:            env.Binary,
 			MainConfig:        env.MainConfig,
@@ -164,6 +169,7 @@ func RunInstall(ctx context.Context, opts InstallOptions) (*InstallResult, error
 
 	fmt.Fprintln(opts.Stdout, "\n✓ ProxyGuard 一键部署完成并已启动！")
 	fmt.Fprintf(opts.Stdout, "  已纳管用户 (%d) : %s\n", len(cfg.Users), formatUserNames(cfg.Users))
+	fmt.Fprintf(opts.Stdout, "  流量计费规则   : %s (每月 %d 日重置)\n", cfg.Billing.Mode, cfg.Billing.ResetDay)
 	fmt.Fprintf(opts.Stdout, "  主配置文件     : %s (0600)\n", opts.ConfigPath)
 	fmt.Fprintln(opts.Stdout, "  日常管理命令   : 输入 pg 打开交互菜单，或执行 pg help 查看快捷命令")
 
@@ -257,7 +263,7 @@ func runStepAdoptUsers(opts InstallOptions, env *singbox.DiscoveredEnvironment, 
 		if err != nil {
 			return nil, nil, err
 		}
-		fmt.Fprintf(opts.Stdout, "[1/3] 已自动识别存量入站用户 (原凭据保留不变): %s\n", formatUserNames(adopted.Users))
+		fmt.Fprintf(opts.Stdout, "[1/4] 已自动识别存量入站用户 (原凭据保留不变): %s\n", formatUserNames(adopted.Users))
 		return adopted, pending, nil
 	}
 
@@ -266,11 +272,11 @@ func runStepAdoptUsers(opts InstallOptions, env *singbox.DiscoveredEnvironment, 
 		if err != nil {
 			return nil, nil, err
 		}
-		fmt.Fprintf(opts.Stdout, "[1/3] 静默模式自动命名存量入站用户 (原凭据保留不变): %s\n", formatUserNames(adopted.Users))
+		fmt.Fprintf(opts.Stdout, "[1/4] 静默模式自动命名存量入站用户 (原凭据保留不变): %s\n", formatUserNames(adopted.Users))
 		return adopted, pending, nil
 	}
 
-	fmt.Fprintf(opts.Stdout, "[1/3] 检测到 %d 个未命名的存量入站凭据（原 UUID/密码将 100%% 保留不变）：\n", len(unnamed))
+	fmt.Fprintf(opts.Stdout, "[1/4] 检测到 %d 个未命名的存量入站凭据（原 UUID/密码将 100%% 保留不变）：\n", len(unnamed))
 	unmanagedSet := make(map[string]struct{})
 	seenPerInbound := make(map[string]map[string]struct{})
 	for _, e := range entries {
@@ -350,6 +356,108 @@ func runStepAdoptUsers(opts InstallOptions, env *singbox.DiscoveredEnvironment, 
 	return singbox.PlanExistingUsersAdoption(env.MainConfig, env.ConfDir, env.GuardOutput, plan)
 }
 
+// ParseBillingMode parses a numeric shortcut ("1"/"2"/"3") or canonical billing
+// mode name ("in_plus_out", "out_only", "max(in,out)").
+func ParseBillingMode(raw string) (config.BillingMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", string(config.BillingModeInPlusOut), "in+out", "both":
+		return config.BillingModeInPlusOut, nil
+	case "2", string(config.BillingModeOutOnly), "out":
+		return config.BillingModeOutOnly, nil
+	case "3", string(config.BillingModeMax), "max":
+		return config.BillingModeMax, nil
+	default:
+		return "", fmt.Errorf("无效的流量计费方式 %q (可选: 1/in_plus_out, 2/out_only, 3/max(in,out))", raw)
+	}
+}
+
+// ParseResetDay parses and validates a monthly billing reset day (1..31; short
+// months automatically clamp to their last day).
+func ParseResetDay(raw string) (int, error) {
+	day, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || day < 1 || day > 31 {
+		return 0, fmt.Errorf("无效的每月重置日 %q (必须为 1 到 31 之间的整数)", raw)
+	}
+	return day, nil
+}
+
+func runStepBilling(opts InstallOptions, r *bufio.Reader) (config.BillingConfig, error) {
+	mode := config.BillingModeInPlusOut
+	modeSet := false
+	if strings.TrimSpace(opts.BillingMode) != "" {
+		parsed, err := ParseBillingMode(opts.BillingMode)
+		if err != nil {
+			return config.BillingConfig{}, err
+		}
+		mode = parsed
+		modeSet = true
+	}
+
+	day := 1
+	daySet := false
+	if opts.BillingResetDay != 0 {
+		if opts.BillingResetDay < 1 || opts.BillingResetDay > 31 {
+			return config.BillingConfig{}, fmt.Errorf("无效的每月重置日 %d (必须为 1 到 31 之间的整数)", opts.BillingResetDay)
+		}
+		day = opts.BillingResetDay
+		daySet = true
+	}
+
+	if modeSet && daySet {
+		return config.BillingConfig{Mode: mode, ResetDay: day}, nil
+	}
+	if opts.NonInteractive {
+		fmt.Fprintf(opts.Stdout, "[2/4] 流量计费配置: %s (每月 %d 日重置)\n", mode, day)
+		return config.BillingConfig{Mode: mode, ResetDay: day}, nil
+	}
+
+	fmt.Fprintln(opts.Stdout, "\n[2/4] 流量计费方式与每月重置日")
+	if !modeSet {
+		fmt.Fprintln(opts.Stdout, "  计费方式: 1) in_plus_out (双向累加: 入站+出站，默认)  2) out_only (仅计出站)  3) max(in,out) (双向取大)")
+		for {
+			fmt.Fprint(opts.Stdout, "  请选择流量计费方式 [1-3，默认 1]: ")
+			line, eof := readTrimmedLine(r)
+			if line == "" {
+				mode = config.BillingModeInPlusOut
+				break
+			}
+			parsed, err := ParseBillingMode(line)
+			if err != nil {
+				fmt.Fprintf(opts.Stdout, "  ! %v\n", err)
+				if eof {
+					mode = config.BillingModeInPlusOut
+					break
+				}
+				continue
+			}
+			mode = parsed
+			break
+		}
+	}
+	if !daySet {
+		for {
+			fmt.Fprint(opts.Stdout, "  每月流量重置日 [1-31，默认 1，不足该天数的月份自动按月底重置]: ")
+			line, eof := readTrimmedLine(r)
+			if line == "" {
+				day = 1
+				break
+			}
+			parsed, err := ParseResetDay(line)
+			if err != nil {
+				fmt.Fprintf(opts.Stdout, "  ! %v\n", err)
+				if eof {
+					day = 1
+					break
+				}
+				continue
+			}
+			day = parsed
+			break
+		}
+	}
+	return config.BillingConfig{Mode: mode, ResetDay: day}, nil
+}
+
 func runStepTelegram(opts InstallOptions, r *bufio.Reader) (config.TelegramConfig, error) {
 	if strings.TrimSpace(opts.TGToken) != "" || len(opts.TGAdminIDs) > 0 {
 		token := strings.TrimSpace(opts.TGToken)
@@ -362,11 +470,11 @@ func runStepTelegram(opts InstallOptions, r *bufio.Reader) (config.TelegramConfi
 		}, nil
 	}
 	if opts.NonInteractive {
-		fmt.Fprintln(opts.Stdout, "[2/3] Telegram Bot: 未传参跳过 (稍后可用 pg tg 配置)")
+		fmt.Fprintln(opts.Stdout, "[3/4] Telegram Bot: 未传参跳过 (稍后可用 pg tg 配置)")
 		return config.TelegramConfig{}, nil
 	}
 
-	fmt.Fprint(opts.Stdout, "\n[2/3] Telegram Bot Token (直接回车跳过，稍后可用 pg tg 配置): ")
+	fmt.Fprint(opts.Stdout, "\n[3/4] Telegram Bot Token (直接回车跳过，稍后可用 pg tg 配置): ")
 	token, eof := readTrimmedLine(r)
 	if token == "" {
 		return config.TelegramConfig{}, nil
@@ -413,11 +521,11 @@ func runStepRelays(opts InstallOptions, r *bufio.Reader) ([]config.RelayConfig, 
 		return relays, ufwIPs, nil
 	}
 	if opts.NonInteractive {
-		fmt.Fprintln(opts.Stdout, "[3/3] 中转机映射: 未传参跳过 (稍后可用 pg relay 配置)")
+		fmt.Fprintln(opts.Stdout, "[4/4] 中转机映射: 未传参跳过 (稍后可用 pg relay 配置)")
 		return nil, nil, nil
 	}
 
-	fmt.Fprintln(opts.Stdout, "\n[3/3] 中转机 IP 归因映射 (直接回车跳过，稍后可用 pg relay 配置)")
+	fmt.Fprintln(opts.Stdout, "\n[4/4] 中转机 IP 归因映射 (直接回车跳过，稍后可用 pg relay 配置)")
 	var relays []config.RelayConfig
 	var ufwIPs []string
 	seenNames := make(map[string]struct{})

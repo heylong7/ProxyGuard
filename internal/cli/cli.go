@@ -152,7 +152,7 @@ func printHelp(w io.Writer) {
   pg url        [user]          输出分享链接 URI (--json 输出 sing-box 出站片段, --host 指定地址)
   pg info  (i)  [user]          查看配置概览、用户与中转映射详情
   pg relay (r)  [list|add|del]  管理中转机 IP 归因映射及可选 ufw 代理端口白名单
-  pg tg                         配置或修改 Telegram Bot Token 与管理员 ID
+  pg tg         [list|add|del]  管理 Telegram Bot Token 与管理员 ID 名单 (支持 --clear)
   pg edit  (e)                  调起编辑器修改完整 config.yaml (保存后自动强校验生效)
   pg status(s)                  查看 sing-box 与 proxy-guard 运行状态
   pg restart    [--all]         重启 proxy-guard (--all 同时重启 sing-box)
@@ -189,6 +189,8 @@ func runInstallCmd(ctx context.Context, args []string, deps Deps) error {
 	logFile := fs.String("log-file", "", "override sing-box log_file")
 	yes := fs.Bool("y", false, "non-interactive mode with auto defaults")
 	yesLong := fs.Bool("yes", false, "non-interactive mode with auto defaults")
+	billingMode := fs.String("billing-mode", "", "billing mode (in_plus_out | out_only | max(in,out))")
+	resetDay := fs.Int("reset-day", 0, "monthly billing reset day (1-31)")
 	tgToken := fs.String("tg-token", "", "Telegram bot token")
 	tgAdmin := fs.String("tg-admin", "", "comma-separated Telegram admin IDs")
 	relayUFW := fs.Bool("relay-ufw", false, "sync pg-relay ufw allow rules for --relay IPs")
@@ -216,6 +218,8 @@ func runInstallCmd(ctx context.Context, args []string, deps Deps) error {
 		LogrotatePath:   deps.LogrotatePath,
 		Discover:        deps.Discover,
 		NonInteractive:  *yes || *yesLong,
+		BillingMode:     *billingMode,
+		BillingResetDay: *resetDay,
 		TGToken:         *tgToken,
 		TGAdminIDs:      adminIDs,
 		RelaySpecs:      relays,
@@ -227,6 +231,31 @@ func runInstallCmd(ctx context.Context, args []string, deps Deps) error {
 		LookPath:        deps.LookPath,
 	})
 	return err
+}
+
+func formatExistingUsersLine(cfg *config.Config) string {
+	if cfg == nil || len(cfg.Users) == 0 {
+		return "当前现有用户 (0): (无)"
+	}
+	items := make([]string, 0, len(cfg.Users))
+	for _, u := range cfg.Users {
+		if len(u.Inbounds) > 0 {
+			items = append(items, fmt.Sprintf("%s[%s]", u.Name, strings.Join(u.Inbounds, ",")))
+		} else {
+			items = append(items, u.Name)
+		}
+	}
+	return fmt.Sprintf("当前现有用户 (%d): %s", len(cfg.Users), strings.Join(items, ", "))
+}
+
+func formatExistingTGLine(cfg *config.Config) string {
+	if cfg == nil {
+		return "当前 TG 状态: Bot Token 未配置 | 现有 TG 管理员名单 (0): (无)"
+	}
+	return fmt.Sprintf("当前 TG 状态: Bot Token %s | 现有 TG 管理员名单 (%d): %s",
+		ops.MaskBotToken(cfg.Telegram.BotToken),
+		len(cfg.Telegram.AdminIDs),
+		ops.FormatAdminIDs(cfg.Telegram.AdminIDs))
 }
 
 func runAddUserCmd(ctx context.Context, args []string, deps Deps) error {
@@ -242,6 +271,10 @@ func runAddUserCmd(ctx context.Context, args []string, deps Deps) error {
 
 	if err := fs.Parse(reorderFlagsFirst(args, boolFlags)); err != nil {
 		return err
+	}
+
+	if beforeCfg, err := config.LoadFile(*cfgPath); err == nil {
+		fmt.Fprintln(deps.Stdout, formatExistingUsersLine(beforeCfg))
 	}
 
 	names := fs.Args()
@@ -263,13 +296,26 @@ func runAddUserCmd(ctx context.Context, args []string, deps Deps) error {
 			}
 		}
 	}
+	return executeAddUsers(ctx, *cfgPath, names, targets, *customUUID, *customPwd, *hostOverride, *asJSON, deps)
+}
 
+func executeAddUsers(
+	ctx context.Context,
+	cfgPath string,
+	names []string,
+	targets []string,
+	customUUID string,
+	customPwd string,
+	hostOverride string,
+	asJSON bool,
+	deps Deps,
+) error {
 	res, err := singbox.AddUsers(ctx, singbox.AddUsersRequest{
-		ConfigPath:     *cfgPath,
+		ConfigPath:     cfgPath,
 		UserNames:      names,
 		TargetInbounds: targets,
-		CustomUUID:     *customUUID,
-		CustomPassword: *customPwd,
+		CustomUUID:     customUUID,
+		CustomPassword: customPwd,
 	}, deps.Runner)
 	if err != nil {
 		return err
@@ -278,14 +324,16 @@ func runAddUserCmd(ctx context.Context, args []string, deps Deps) error {
 		return err
 	}
 
-	fmt.Fprintf(deps.Stdout, "✓ 已添加用户: %s (入站: %s)，服务已重启生效。\n",
-		strings.Join(res.AddedUsers, ", "), strings.Join(res.TargetInbounds, ", "))
-
-	cfg, err := config.LoadFile(*cfgPath)
-	if err == nil {
+	cfg, cfgErr := config.LoadFile(cfgPath)
+	if cfgErr == nil {
+		fmt.Fprintf(deps.Stdout, "✓ 已添加用户: %s (入站: %s) | %s\n",
+			strings.Join(res.AddedUsers, ", "), strings.Join(res.TargetInbounds, ", "), formatExistingUsersLine(cfg))
 		for _, u := range res.AddedUsers {
-			_ = printUserExports(ctx, cfg, u, *hostOverride, *asJSON, deps)
+			_ = printUserExports(ctx, cfg, u, hostOverride, asJSON, deps)
 		}
+	} else {
+		fmt.Fprintf(deps.Stdout, "✓ 已添加用户: %s (入站: %s)，服务已重启生效。\n",
+			strings.Join(res.AddedUsers, ", "), strings.Join(res.TargetInbounds, ", "))
 	}
 	return nil
 }
@@ -298,6 +346,10 @@ func runDelUserCmd(ctx context.Context, args []string, deps Deps) error {
 		return err
 	}
 
+	if beforeCfg, err := config.LoadFile(*cfgPath); err == nil {
+		fmt.Fprintln(deps.Stdout, formatExistingUsersLine(beforeCfg))
+	}
+
 	names := fs.Args()
 	if len(names) == 0 && deps.interactive() {
 		fmt.Fprint(deps.Stdout, "请输入要删除的用户名 (多个用空格分隔): ")
@@ -308,15 +360,23 @@ func runDelUserCmd(ctx context.Context, args []string, deps Deps) error {
 	if len(names) == 0 {
 		return errors.New("usage: pg del <user1> [user2...]")
 	}
+	return executeDelUsers(ctx, *cfgPath, names, deps)
+}
 
-	res, err := singbox.RemoveUsers(ctx, *cfgPath, names, deps.Runner)
+func executeDelUsers(ctx context.Context, cfgPath string, names []string, deps Deps) error {
+	res, err := singbox.RemoveUsers(ctx, cfgPath, names, deps.Runner)
 	if err != nil {
 		return err
 	}
 	if err := ops.RestartServicesMinimal(ctx, res.SingBoxChanged, deps.Runner); err != nil {
 		return err
 	}
-	fmt.Fprintf(deps.Stdout, "✓ 已删除用户: %s，服务已重启生效。\n", strings.Join(res.RemovedUsers, ", "))
+	if cfg, err := config.LoadFile(cfgPath); err == nil {
+		fmt.Fprintf(deps.Stdout, "✓ 已删除用户: %s | %s\n",
+			strings.Join(res.RemovedUsers, ", "), formatExistingUsersLine(cfg))
+	} else {
+		fmt.Fprintf(deps.Stdout, "✓ 已删除用户: %s，服务已重启生效。\n", strings.Join(res.RemovedUsers, ", "))
+	}
 	return nil
 }
 
@@ -546,6 +606,101 @@ func runRelayCmd(ctx context.Context, args []string, deps Deps) error {
 }
 
 func runTGCmd(ctx context.Context, args []string, deps Deps) error {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub := strings.ToLower(strings.TrimSpace(args[0]))
+		rest := args[1:]
+		switch sub {
+		case "list", "ls", "l":
+			fs := flag.NewFlagSet("tg list", flag.ContinueOnError)
+			fs.SetOutput(deps.Stderr)
+			cfgPath := fs.String("c", deps.DefaultConfig, "path to config.yaml")
+			if err := fs.Parse(reorderFlagsFirst(rest, nil)); err != nil {
+				return err
+			}
+			cfg, err := config.LoadFile(*cfgPath)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(deps.Stdout, formatExistingTGLine(cfg))
+			return nil
+
+		case "add", "a":
+			fs := flag.NewFlagSet("tg add", flag.ContinueOnError)
+			fs.SetOutput(deps.Stderr)
+			cfgPath := fs.String("c", deps.DefaultConfig, "path to config.yaml")
+			tokenOpt := fs.String("token", "", "optional Telegram bot token")
+			if err := fs.Parse(reorderFlagsFirst(rest, nil)); err != nil {
+				return err
+			}
+			beforeCfg, _ := config.LoadFile(*cfgPath)
+			if beforeCfg != nil {
+				fmt.Fprintln(deps.Stdout, formatExistingTGLine(beforeCfg))
+			}
+
+			tok := strings.TrimSpace(*tokenOpt)
+			rawIDs := strings.Join(fs.Args(), ",")
+			if strings.TrimSpace(rawIDs) == "" && deps.interactive() {
+				r := bufio.NewReader(deps.Stdin)
+				if tok == "" && (beforeCfg == nil || strings.TrimSpace(beforeCfg.Telegram.BotToken) == "") {
+					fmt.Fprint(deps.Stdout, "当前尚未配置 Bot Token，请先输入 Bot Token: ")
+					tLine, _ := r.ReadString('\n')
+					tok = strings.TrimSpace(tLine)
+				}
+				fmt.Fprint(deps.Stdout, "请输入要加入的 TG 管理员数字 ID (多个用逗号或空格分隔): ")
+				idLine, _ := r.ReadString('\n')
+				rawIDs = strings.TrimSpace(idLine)
+			}
+			if strings.TrimSpace(rawIDs) == "" {
+				return errors.New("usage: pg tg add <admin_id1> [admin_id2...] [--token bot_token]")
+			}
+			return executeTGAdd(ctx, *cfgPath, tok, rawIDs, deps)
+
+		case "del", "d", "rm":
+			fs := flag.NewFlagSet("tg del", flag.ContinueOnError)
+			fs.SetOutput(deps.Stderr)
+			cfgPath := fs.String("c", deps.DefaultConfig, "path to config.yaml")
+			if err := fs.Parse(reorderFlagsFirst(rest, nil)); err != nil {
+				return err
+			}
+			if beforeCfg, err := config.LoadFile(*cfgPath); err == nil {
+				fmt.Fprintln(deps.Stdout, formatExistingTGLine(beforeCfg))
+			}
+
+			rawIDs := strings.Join(fs.Args(), ",")
+			if strings.TrimSpace(rawIDs) == "" && deps.interactive() {
+				r := bufio.NewReader(deps.Stdin)
+				fmt.Fprint(deps.Stdout, "请输入要删除的 TG 管理员数字 ID (多个用逗号或空格分隔): ")
+				idLine, _ := r.ReadString('\n')
+				rawIDs = strings.TrimSpace(idLine)
+			}
+			if strings.TrimSpace(rawIDs) == "" {
+				return errors.New("usage: pg tg del <admin_id1> [admin_id2...]")
+			}
+			return executeTGDel(ctx, *cfgPath, rawIDs, deps)
+
+		case "clear":
+			fs := flag.NewFlagSet("tg clear", flag.ContinueOnError)
+			fs.SetOutput(deps.Stderr)
+			cfgPath := fs.String("c", deps.DefaultConfig, "path to config.yaml")
+			if err := fs.Parse(reorderFlagsFirst(rest, nil)); err != nil {
+				return err
+			}
+			if beforeCfg, err := config.LoadFile(*cfgPath); err == nil {
+				fmt.Fprintln(deps.Stdout, formatExistingTGLine(beforeCfg))
+			}
+			if err := ops.UpdateTelegram(ctx, *cfgPath, "", nil, deps.Runner); err != nil {
+				return err
+			}
+			fmt.Fprintln(deps.Stdout, "✓ 已清空 Telegram 配置并无感重启 proxy-guard。")
+			return nil
+
+		case "set":
+			args = rest
+		default:
+			return fmt.Errorf("unknown tg subcommand %q (supported: list, add, del, set, clear)", sub)
+		}
+	}
+
 	boolFlags := map[string]bool{"clear": true}
 	fs := flag.NewFlagSet("tg", flag.ContinueOnError)
 	fs.SetOutput(deps.Stderr)
@@ -557,7 +712,12 @@ func runTGCmd(ctx context.Context, args []string, deps Deps) error {
 		return err
 	}
 
+	beforeCfg, beforeErr := config.LoadFile(*cfgPath)
+
 	if *clearTG {
+		if beforeErr == nil {
+			fmt.Fprintln(deps.Stdout, formatExistingTGLine(beforeCfg))
+		}
 		if err := ops.UpdateTelegram(ctx, *cfgPath, "", nil, deps.Runner); err != nil {
 			return err
 		}
@@ -567,32 +727,68 @@ func runTGCmd(ctx context.Context, args []string, deps Deps) error {
 
 	tok := strings.TrimSpace(*token)
 	admRaw := strings.TrimSpace(*admin)
-	if tok == "" && admRaw == "" && deps.interactive() {
-		r := bufio.NewReader(deps.Stdin)
-		fmt.Fprint(deps.Stdout, "请输入 Telegram Bot Token (留空清空禁用): ")
-		line, _ := r.ReadString('\n')
-		tok = strings.TrimSpace(line)
-		if tok != "" {
-			fmt.Fprint(deps.Stdout, "请输入管理员数字 ID (多个用逗号分隔): ")
-			admLine, _ := r.ReadString('\n')
-			admRaw = strings.TrimSpace(admLine)
+	if tok == "" && admRaw == "" {
+		if deps.interactive() {
+			subDeps := deps
+			subDeps.DefaultConfig = *cfgPath
+			return menuTelegram(ctx, bufio.NewReader(deps.Stdin), subDeps)
 		}
-	} else if tok == "" && admRaw == "" {
-		return errors.New("usage: pg tg --token <bot_token> --admin <id1,id2> (or --clear)")
+		if beforeErr == nil {
+			fmt.Fprintln(deps.Stdout, formatExistingTGLine(beforeCfg))
+			return nil
+		}
+		return errors.New("usage: pg tg [list|add|del|clear] or pg tg --token <bot_token> --admin <id1,id2>")
 	}
 
+	if beforeErr == nil {
+		fmt.Fprintln(deps.Stdout, formatExistingTGLine(beforeCfg))
+	}
+	if tok == "" && beforeErr == nil && strings.TrimSpace(beforeCfg.Telegram.BotToken) != "" {
+		tok = beforeCfg.Telegram.BotToken
+	}
 	var ids []int64
-	if tok != "" {
+	if admRaw != "" {
 		var err error
 		ids, err = ops.ParseAdminIDs(admRaw)
 		if err != nil {
 			return err
 		}
+	} else if beforeErr == nil && len(beforeCfg.Telegram.AdminIDs) > 0 {
+		ids = append([]int64(nil), beforeCfg.Telegram.AdminIDs...)
 	}
 	if err := ops.UpdateTelegram(ctx, *cfgPath, tok, ids, deps.Runner); err != nil {
 		return err
 	}
-	fmt.Fprintln(deps.Stdout, "✓ Telegram 配置已更新，proxy-guard 已无感重启 (sing-box 零断连)。")
+	fmt.Fprintf(deps.Stdout, "✓ Telegram 配置已更新 | 现有 TG 管理员名单 (%d): %s，proxy-guard 已无感重启 (sing-box 零断连)。\n",
+		len(ids), ops.FormatAdminIDs(ids))
+	return nil
+}
+
+func executeTGAdd(ctx context.Context, cfgPath, tokOpt, rawIDs string, deps Deps) error {
+	ids, err := ops.ParseAdminIDs(rawIDs)
+	if err != nil {
+		return err
+	}
+	updated, err := ops.AddTelegramAdmins(ctx, cfgPath, tokOpt, ids, deps.Runner)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(deps.Stdout, "✓ 已添加 TG 管理员 | 现有 TG 管理员名单 (%d): %s，proxy-guard 已无感重启 (sing-box 零断连)。\n",
+		len(updated), ops.FormatAdminIDs(updated))
+	return nil
+}
+
+func executeTGDel(ctx context.Context, cfgPath, rawIDs string, deps Deps) error {
+	ids, err := ops.ParseAdminIDs(rawIDs)
+	if err != nil {
+		return err
+	}
+	updated, err := ops.RemoveTelegramAdmins(ctx, cfgPath, ids, deps.Runner)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(deps.Stdout, "✓ 已删除 TG 管理员 | 现有 TG 管理员名单 (%d): %s，proxy-guard 已无感重启 (sing-box 零断连)。\n",
+		len(updated), ops.FormatAdminIDs(updated))
 	return nil
 }
 

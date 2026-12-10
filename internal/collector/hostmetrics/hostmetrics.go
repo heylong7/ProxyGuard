@@ -108,25 +108,34 @@ func (t *NICTracker) RecordSample(cur NICCounter) (rxDelta, txDelta int64) {
 }
 
 // BillingCycleBounds returns the current billing cycle ID ("YYYY-MM"), its start
-// timestamp, and the next reset timestamp at 00:00 in loc.
+// timestamp, and the next reset timestamp at 00:00 in loc. When resetDay (1..31)
+// exceeds the number of days in a month (e.g. 29/30/31 in February or 31 in a
+// 30-day month), that month's reset date clamps to the last day of that month.
 func BillingCycleBounds(now time.Time, resetDay int, loc *time.Location) (cycleID string, start, nextReset time.Time) {
 	if loc == nil {
 		loc = time.UTC
 	}
-	if resetDay < 1 || resetDay > 28 {
+	if resetDay < 1 || resetDay > 31 {
 		resetDay = 1
 	}
 	local := now.In(loc)
 	year, month, day := local.Date()
-	if day >= resetDay {
-		start = time.Date(year, month, resetDay, 0, 0, 0, 0, loc)
-		nextReset = time.Date(year, month+1, resetDay, 0, 0, 0, 0, loc)
+	thisMonthReset := resetDateForMonth(year, month, resetDay, loc)
+	if day >= thisMonthReset.Day() {
+		start = thisMonthReset
+		nextReset = resetDateForMonth(year, month+1, resetDay, loc)
 	} else {
-		start = time.Date(year, month-1, resetDay, 0, 0, 0, 0, loc)
-		nextReset = time.Date(year, month, resetDay, 0, 0, 0, 0, loc)
+		start = resetDateForMonth(year, month-1, resetDay, loc)
+		nextReset = thisMonthReset
 	}
 	cycleID = start.Format("2006-01")
 	return cycleID, start, nextReset
+}
+
+func resetDateForMonth(year int, month time.Month, resetDay int, loc *time.Location) time.Time {
+	lastOfMonth := time.Date(year, month+1, 0, 0, 0, 0, 0, loc)
+	d := min(resetDay, lastOfMonth.Day())
+	return time.Date(lastOfMonth.Year(), lastOfMonth.Month(), d, 0, 0, 0, 0, loc)
 }
 
 func BilledBytes(rx, tx int64, mode config.BillingMode) int64 {

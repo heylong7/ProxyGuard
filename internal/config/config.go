@@ -173,6 +173,9 @@ type SingBoxConfig struct {
 }
 
 func (s *SingBoxConfig) VersionPinSemver() Semver {
+	if ver, err := ParseSemver(strings.TrimSpace(s.VersionPin)); err == nil {
+		return ver
+	}
 	return s.versionPinSemver
 }
 
@@ -549,8 +552,8 @@ func (c *Config) validateTimezoneAndBilling() error {
 			c.Billing.Mode, BillingModeInPlusOut, BillingModeMax, BillingModeOutOnly)
 	}
 
-	if c.Billing.ResetDay < 1 || c.Billing.ResetDay > 28 {
-		return fmt.Errorf("invalid billing.reset_day %d: must be between 1 and 28", c.Billing.ResetDay)
+	if c.Billing.ResetDay < 1 || c.Billing.ResetDay > 31 {
+		return fmt.Errorf("invalid billing.reset_day %d: must be between 1 and 31", c.Billing.ResetDay)
 	}
 	return nil
 }

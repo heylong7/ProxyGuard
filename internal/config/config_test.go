@@ -175,7 +175,7 @@ func TestLoadFileRejectsInvalidConfigs(t *testing.T) {
 		{
 			name: "invalid billing reset_day",
 			mutate: func(s string) string {
-				return strings.Replace(s, "reset_day: 1", "reset_day: 31", 1)
+				return strings.Replace(s, "reset_day: 1", "reset_day: 32", 1)
 			},
 			wantErr: "billing.reset_day",
 		},

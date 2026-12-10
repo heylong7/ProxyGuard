@@ -153,11 +153,14 @@ func TestRunInstallInteractiveThreeStepWizardAndRelayCRUD(t *testing.T) {
 
 	// Simulate interactive user input:
 	// Step 1: Name UUID #1 "owner", press Enter on UUID #2 (defaults to "u1")
-	// Step 2: TG Token "123456:TOKEN", Admin IDs "10001, 10002"
-	// Step 3: Relay "中转A", IP "198.51.100.99", exclusive "n", sync UFW "y", next relay Enter ("")
+	// Step 2: Billing mode "2" (out_only), reset_day "15"
+	// Step 3: TG Token "123456:TOKEN", Admin IDs "10001, 10002"
+	// Step 4: Relay "中转A", IP "198.51.100.99", exclusive "n", sync UFW "y", next relay Enter ("")
 	wizardInput := strings.Join([]string{
 		"owner",
 		"",
+		"2",
+		"15",
 		"123456:TOKEN",
 		"10001, 10002",
 		"中转A",
@@ -196,6 +199,9 @@ func TestRunInstallInteractiveThreeStepWizardAndRelayCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunInstall interactive failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 	}
+	if strings.TrimSpace(stderr.String()) != "" {
+		t.Fatalf("expected no preflight warnings during RunInstall, got stderr:\n%s", stderr.String())
+	}
 	if !res.RelayUFWSynced || len(res.Config.Users) != 2 {
 		t.Fatalf("unexpected InstallResult: %+v", res)
 	}
@@ -206,6 +212,9 @@ func TestRunInstallInteractiveThreeStepWizardAndRelayCRUD(t *testing.T) {
 	}
 	if loaded.SSHPort != 8086 || loaded.Users[0].Name != "owner" || loaded.Users[1].Name != "u1" {
 		t.Fatalf("unexpected loaded config users/ssh_port: %+v", loaded)
+	}
+	if loaded.Billing.Mode != config.BillingModeOutOnly || loaded.Billing.ResetDay != 15 {
+		t.Fatalf("expected billing mode out_only and reset_day 15, got: %+v", loaded.Billing)
 	}
 	if loaded.Telegram.BotToken != "123456:TOKEN" || len(loaded.Telegram.AdminIDs) != 2 {
 		t.Fatalf("unexpected telegram config: %+v", loaded.Telegram)
@@ -269,10 +278,10 @@ func TestRunInstallInteractiveThreeStepWizardAndRelayCRUD(t *testing.T) {
 }
 
 func TestRunInstallAllEnterSkipAndNonInteractiveSilentMode(t *testing.T) {
-	// Path A: All Enter presses ("\n\n\n\n") in interactive mode
+	// Path A: All Enter presses ("\n\n\n\n\n\n") in interactive mode
 	rootA, binA, mainA, confA, guardA := prepareFakeSingBoxServer(t)
 	cfgA := filepath.Join(rootA, "config.yaml")
-	if _, err := ops.RunInstall(context.Background(), ops.InstallOptions{
+	resA, err := ops.RunInstall(context.Background(), ops.InstallOptions{
 		ConfigPath:      cfgA,
 		DataDir:         filepath.Join(rootA, "data"),
 		LogFile:         filepath.Join(rootA, "access.log"),
@@ -284,14 +293,18 @@ func TestRunInstallAllEnterSkipAndNonInteractiveSilentMode(t *testing.T) {
 			ConfDir:           confA,
 			GuardConfigOutput: guardA,
 		},
-		Stdin:    strings.NewReader("\n\n\n\n"),
+		Stdin:    strings.NewReader("\n\n\n\n\n\n"),
 		Runner:   &opsFakeRunner{},
 		LookPath: func(s string) (string, error) { return "/usr/sbin/" + s, nil },
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("RunInstall all-Enter skip failed: %v", err)
 	}
+	if resA.Config.Billing.Mode != config.BillingModeInPlusOut || resA.Config.Billing.ResetDay != 1 {
+		t.Fatalf("expected default billing in_plus_out & reset_day=1 on all-Enter, got: %+v", resA.Config.Billing)
+	}
 
-	// Path B: Non-interactive -y mode with --relay spec
+	// Path B: Non-interactive -y mode with --relay spec and custom billing options
 	rootB, binB, mainB, confB, guardB := prepareFakeSingBoxServer(t)
 	cfgB := filepath.Join(rootB, "config.yaml")
 	resB, err := ops.RunInstall(context.Background(), ops.InstallOptions{
@@ -306,13 +319,18 @@ func TestRunInstallAllEnterSkipAndNonInteractiveSilentMode(t *testing.T) {
 			ConfDir:           confB,
 			GuardConfigOutput: guardB,
 		},
-		NonInteractive: true,
-		RelaySpecs:     []string{"中转B=2001:db8::99:exclusive"},
-		Runner:         &opsFakeRunner{},
-		LookPath:       func(s string) (string, error) { return "/usr/sbin/" + s, nil },
+		NonInteractive:  true,
+		BillingMode:     "max(in,out)",
+		BillingResetDay: 31,
+		RelaySpecs:      []string{"中转B=2001:db8::99:exclusive"},
+		Runner:          &opsFakeRunner{},
+		LookPath:        func(s string) (string, error) { return "/usr/sbin/" + s, nil },
 	})
 	if err != nil {
 		t.Fatalf("RunInstall -y silent mode failed: %v", err)
+	}
+	if resB.Config.Billing.Mode != config.BillingModeMax || resB.Config.Billing.ResetDay != 31 {
+		t.Fatalf("expected billing max(in,out) & reset_day=31, got: %+v", resB.Config.Billing)
 	}
 	if len(resB.Config.Users) != 2 || resB.Config.Users[0].Name != "u1" || resB.Config.Users[1].Name != "u2" {
 		t.Fatalf("expected auto-named u1, u2 in silent mode, got: %+v", resB.Config.Users)
@@ -370,7 +388,7 @@ func TestRunInstallStagesUserRenamesAfterPristineBackupAndRollsBackOnError(t *te
 			ConfDir:           confDir,
 			GuardConfigOutput: guardOut,
 		},
-		Stdin:    strings.NewReader("owner\nu1\n\n\n"),
+		Stdin:    strings.NewReader("owner\nu1\n\n\n\n\n"),
 		Runner:   &opsFakeRunner{},
 		LookPath: func(s string) (string, error) { return "/usr/sbin/" + s, nil },
 	})

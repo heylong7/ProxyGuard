@@ -32,6 +32,8 @@ ProxyGuard 一键部署脚本 (配合 233boy/sing-box 落地机使用)
       --repo <owner/repo> 指定 GitHub 仓库坐标 (默认: ${DEFAULT_REPO}，亦支持 PG_REPO 环境变量)
       --local <path>      使用本地已编译的二进制文件安装 (跳过 GitHub 下载，方便本地验证)
   -y, --yes               非交互静默安装 (存量未命名凭据自动赋名 u1/u2，其余采用默认配置)
+      --billing-mode <m>  指定流量计费方式 (in_plus_out | out_only | max(in,out)，默认: in_plus_out)
+      --reset-day <1-31>  指定每月流量账期重置日 (1-31，默认: 1，不足该天数的月份按月底重置)
       --tg-token <token>  指定 Telegram Bot Token
       --tg-admin <ids>    指定 Telegram 管理员数字 ID (逗号分隔)
       --relay <spec>      指定中转映射 <名称>=<IP1,IP2>[:exclusive] (可多次传入)
@@ -67,7 +69,7 @@ while [[ $# -gt 0 ]]; do
       FORWARD_ARGS+=("--relay-ufw")
       shift
       ;;
-    --tg-token|--tg-admin|--relay|-c|--data-dir|--log-file)
+    --billing-mode|--reset-day|--tg-token|--tg-admin|--relay|-c|--data-dir|--log-file)
       [[ $# -ge 2 ]] || fatal "$1 需要参数值"
       FORWARD_ARGS+=("$1" "$2")
       shift 2

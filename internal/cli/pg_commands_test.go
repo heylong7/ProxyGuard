@@ -137,12 +137,12 @@ func TestPGShortcutsMinimalRestartEditMenuUpdateAndUninstall(t *testing.T) {
 	dataDir := filepath.Join(root, "var", "lib", "proxy-guard")
 	logFile := filepath.Join(root, "var", "log", "sing-box", "access.log")
 
-	// 1. `pg install -y`
-	if err := cli.Run(context.Background(), []string{"install", "-y", "--data-dir", dataDir, "--log-file", logFile}, deps); err != nil {
+	// 1. `pg install -y --billing-mode out_only --reset-day 20`
+	if err := cli.Run(context.Background(), []string{"install", "-y", "--billing-mode", "out_only", "--reset-day", "20", "--data-dir", dataDir, "--log-file", logFile}, deps); err != nil {
 		t.Fatalf("pg install -y failed: %v\nstderr: %s", err, stderr.String())
 	}
 
-	// 2. `pg a alice bob` (batch add -> must restart BOTH sing-box and proxy-guard + print vless:// share links)
+	// 2. `pg a alice bob` (batch add -> must display existing users before & after, restart BOTH services + print vless:// share links)
 	runner.resetCalls()
 	stdout.Reset()
 	if err := cli.Run(context.Background(), []string{"a", "alice", "bob"}, deps); err != nil {
@@ -150,6 +150,9 @@ func TestPGShortcutsMinimalRestartEditMenuUpdateAndUninstall(t *testing.T) {
 	}
 	if !runner.hasCall("systemctl", "restart", "sing-box") || !runner.hasCall("systemctl", "restart", "proxy-guard") {
 		t.Fatalf("expected both sing-box and proxy-guard restarted on user add, calls: %v", runner.calls)
+	}
+	if !strings.Contains(stdout.String(), "当前现有用户 (1): owner") || !strings.Contains(stdout.String(), "当前现有用户 (3): owner, alice, bob") {
+		t.Fatalf("expected existing user list before and after pg a, got:\n%s", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "vless://") || !strings.Contains(stdout.String(), "198.51.100.50:443") {
 		t.Fatalf("expected vless share URI printed after pg a, got:\n%s", stdout.String())
@@ -178,11 +181,37 @@ func TestPGShortcutsMinimalRestartEditMenuUpdateAndUninstall(t *testing.T) {
 	}
 
 	runner.resetCalls()
+	stdout.Reset()
 	if err := cli.Run(context.Background(), []string{"tg", "--token", "999:TEST_BOT", "--admin", "777001"}, deps); err != nil {
 		t.Fatalf("pg tg failed: %v", err)
 	}
 	if runner.hasCall("systemctl", "restart", "sing-box") || !runner.hasCall("systemctl", "restart", "proxy-guard") {
 		t.Fatalf("pg tg must restart ONLY proxy-guard! calls: %v", runner.calls)
+	}
+	if !strings.Contains(stdout.String(), "现有 TG 管理员名单 (1): 777001") {
+		t.Fatalf("expected TG admin list displayed after pg tg, got:\n%s", stdout.String())
+	}
+
+	// `pg tg add` and `pg tg del` must show existing TG admin list before & after, and restart ONLY proxy-guard!
+	runner.resetCalls()
+	stdout.Reset()
+	if err := cli.Run(context.Background(), []string{"tg", "add", "777002", "777003"}, deps); err != nil {
+		t.Fatalf("pg tg add failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "现有 TG 管理员名单 (1): 777001") || !strings.Contains(stdout.String(), "现有 TG 管理员名单 (3): 777001, 777002, 777003") {
+		t.Fatalf("expected before & after TG admin list on pg tg add, got:\n%s", stdout.String())
+	}
+	if runner.hasCall("systemctl", "restart", "sing-box") || !runner.hasCall("systemctl", "restart", "proxy-guard") {
+		t.Fatalf("pg tg add must restart ONLY proxy-guard! calls: %v", runner.calls)
+	}
+
+	runner.resetCalls()
+	stdout.Reset()
+	if err := cli.Run(context.Background(), []string{"tg", "del", "777002"}, deps); err != nil {
+		t.Fatalf("pg tg del failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "现有 TG 管理员名单 (3): 777001, 777002, 777003") || !strings.Contains(stdout.String(), "现有 TG 管理员名单 (2): 777001, 777003") {
+		t.Fatalf("expected before & after TG admin list on pg tg del, got:\n%s", stdout.String())
 	}
 
 	// 5. `pg edit`:
@@ -243,14 +272,34 @@ func TestPGShortcutsMinimalRestartEditMenuUpdateAndUninstall(t *testing.T) {
 		t.Fatalf("expected managed logrotate updated to rotated-access.log, got:\n%s", string(updatedLR))
 	}
 
-	// 6. Interactive Menu (`pg` with 0 args): navigate `1 (Users) -> 2 (Add user "menu_user") -> "" (auto uuid) -> 0 (Exit)`
+	// 6. Interactive Menu (`pg` with 0 args):
+	//    - `1 -> 2`: Add user "menu_user" + temp user -> shows existing user list
+	//    - `1 -> 2`: Add temp_del_user, then `1 -> 3`: Delete temp_del_user -> shows existing user list
+	//    - `3 -> 2`: Add TG admin 777004, `3 -> 3`: Delete TG admin 777003 -> shows existing TG admin list
 	stdout.Reset()
-	deps.Stdin = strings.NewReader("1\n2\nmenu_user\n\n0\n")
+	deps.Stdin = strings.NewReader(strings.Join([]string{
+		"1", "2", "menu_user temp_del",
+		"1", "3", "temp_del",
+		"3", "2", "777004",
+		"3", "3", "777003",
+		"0",
+	}, "\n") + "\n")
 	if err := cli.Run(context.Background(), nil, deps); err != nil {
 		t.Fatalf("interactive menu failed: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "ProxyGuard 管理面板") || !strings.Contains(stdout.String(), "menu_user") {
-		t.Fatalf("expected interactive menu banner and added menu_user output, got:\n%s", stdout.String())
+	menuOut := stdout.String()
+	for _, mustContain := range []string{
+		"ProxyGuard 管理面板",
+		"当前现有用户 (3): owner, alice, bob",
+		"当前现有用户 (5): owner, alice, bob, menu_user, temp_del",
+		"当前现有用户 (4): owner, alice, bob, menu_user",
+		"现有 TG 管理员名单 (2): 777001, 777003",
+		"现有 TG 管理员名单 (3): 777001, 777003, 777004",
+		"现有 TG 管理员名单 (2): 777001, 777004",
+	} {
+		if !strings.Contains(menuOut, mustContain) {
+			t.Fatalf("expected interactive menu output to contain %q, got:\n%s", mustContain, menuOut)
+		}
 	}
 
 	// 7. `pg update`: verify SHA256 validation passes on authentic release and rejects tampered binary!
