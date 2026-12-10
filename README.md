@@ -142,3 +142,7 @@ LLM 采用异步实现，不影响 slash command 处理和告警推送。采用�
 ## License
 
 [MIT](LICENSE)
+
+## 友链
+
+[Linux Do](https://linux.do/)
