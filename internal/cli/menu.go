@@ -1,0 +1,592 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"proxy-guard/internal/api"
+	"proxy-guard/internal/config"
+	"proxy-guard/internal/core"
+	"proxy-guard/internal/store"
+
+	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/lipgloss/table"
+	"github.com/mdp/qrterminal/v3"
+)
+
+func runMainMenu(cfgPath string, client *api.Client) error {
+	for {
+		var action string
+		err := huh.NewSelect[string]().
+			Title("ProxyGuard 主菜单").
+			Options(
+				huh.NewOption("1. 查看机器状态和全员列表", "status"),
+				huh.NewOption("2. 管理已有用户（链接 / 限速 / 续期 / 流量 / 启停 / 删除）", "manage"),
+				huh.NewOption("3. 新增拼车用户", "add"),
+				huh.NewOption("4. 协议开关与新增协议（自动同步全员）", "protocols"),
+				huh.NewOption("5. 域名黑名单管理（如 ping0.cc / ipqualityscore.com）", "block"),
+				huh.NewOption("6. 立即生成加密备份", "backup"),
+				huh.NewOption("0. 退出", "exit"),
+			).
+			Value(&action).
+			Run()
+		if err != nil || action == "exit" {
+			return nil
+		}
+
+		var runErr error
+		switch action {
+		case "status":
+			runErr = printStatus(client, "")
+		case "manage":
+			runErr = menuManageUser(client)
+		case "add":
+			runErr = menuAddUser(client)
+		case "protocols":
+			runErr = menuProtocols(client)
+		case "block":
+			runErr = menuBlockedDomains(client)
+		case "backup":
+			p, err := client.Backup("")
+			if err != nil {
+				runErr = err
+			} else {
+				fmt.Printf("备份已生成: %s\n", p)
+			}
+		}
+		if runErr != nil {
+			fmt.Printf("操作失败: %v\n", runErr)
+		}
+		fmt.Println()
+	}
+}
+
+func menuAddUser(client *api.Client) error {
+	var name, trafficStr, speedStr, expireStr, customUUID string
+	trafficStr = "100G"
+	speedStr = "30"
+	expireStr = "30d"
+
+	err := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().Title("用户名").Placeholder("例如 alice").Value(&name).Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("用户名不能为空")
+				}
+				return nil
+			}),
+			huh.NewInput().Title("月流量上限（0 表示不限）").Placeholder("例如 100G / 500G / 0").Value(&trafficStr),
+			huh.NewInput().Title("单用户限速 Mbps（0 表示不限或用全局默认）").Placeholder("例如 30").Value(&speedStr),
+			huh.NewInput().Title("有效期（如 30d / 2027-01-01 / never）").Value(&expireStr),
+			huh.NewInput().Title("自定义 UUID（留空自动生成，迁移老用户时可填）").Value(&customUUID),
+		),
+	).Run()
+	if err != nil {
+		return err
+	}
+	limitBytes, err := config.ParseBytes(trafficStr)
+	if err != nil {
+		return err
+	}
+	speed, err := strconv.Atoi(strings.TrimSpace(speedStr))
+	if err != nil || speed < 0 {
+		return fmt.Errorf("限速必须是非负整数 Mbps")
+	}
+	resp, err := client.AddUser(api.AddUserRequest{
+		Name:              strings.TrimSpace(name),
+		UUID:              strings.TrimSpace(customUUID),
+		TrafficLimitBytes: limitBytes,
+		SpeedLimitMbps:    speed,
+		ExpireSpec:        strings.TrimSpace(expireStr),
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("已添加用户 %s\n", resp.User.Name)
+	printShareLinks(resp.Links, false)
+	return nil
+}
+
+func menuManageUser(client *api.Client) error {
+	name, err := pickUser(client, "选择要管理的用户")
+	if err != nil || name == "" {
+		return err
+	}
+
+	var op string
+	err = huh.NewSelect[string]().
+		Title(fmt.Sprintf("管理用户: %s", name)).
+		Options(
+			huh.NewOption("查看详情与近期访问域名", "detail"),
+			huh.NewOption("查看分享链接", "url"),
+			huh.NewOption("显示分享二维码", "qr"),
+			huh.NewOption("修改限速 / 流量上限 / 有效期（即时生效）", "edit"),
+			huh.NewOption("清零本周期已用流量", "reset"),
+			huh.NewOption("禁用该用户（立即断流）", "disable"),
+			huh.NewOption("恢复启用该用户", "enable"),
+			huh.NewOption("删除该用户", "delete"),
+		).
+		Value(&op).
+		Run()
+	if err != nil {
+		return err
+	}
+
+	switch op {
+	case "detail":
+		return printStatus(client, name)
+	case "url":
+		d, err := client.GetUser(name)
+		if err != nil {
+			return err
+		}
+		printShareLinks(d.Links, false)
+	case "qr":
+		d, err := client.GetUser(name)
+		if err != nil {
+			return err
+		}
+		printShareLinks(d.Links, true)
+	case "edit":
+		return menuEditUser(client, name)
+	case "reset":
+		_, err = client.UpdateUser(name, api.UpdateUserRequest{ResetTraffic: true})
+		if err == nil {
+			fmt.Printf("已清零 %s 本周期流量\n", name)
+		}
+		return err
+	case "disable":
+		f := false
+		_, err = client.UpdateUser(name, api.UpdateUserRequest{Enabled: &f})
+		if err == nil {
+			fmt.Printf("已禁用 %s 并断开连接\n", name)
+		}
+		return err
+	case "enable":
+		tr := true
+		_, err = client.UpdateUser(name, api.UpdateUserRequest{Enabled: &tr})
+		if err == nil {
+			fmt.Printf("已启用 %s\n", name)
+		}
+		return err
+	case "delete":
+		var confirm bool
+		if err := huh.NewConfirm().Title(fmt.Sprintf("确认永久删除用户 %s？", name)).Value(&confirm).Run(); err != nil {
+			return err
+		}
+		if !confirm {
+			return nil
+		}
+		if err := client.DeleteUser(name); err != nil {
+			return err
+		}
+		fmt.Printf("已删除用户 %s\n", name)
+	}
+	return nil
+}
+
+func menuEditUser(client *api.Client, name string) error {
+	var trafficStr, speedStr, expireStr string
+	err := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().Title("新月流量上限（留空不改，0 不限，如 200G）").Value(&trafficStr),
+			huh.NewInput().Title("新限速 Mbps（留空不改，0 不限，如 50）").Value(&speedStr),
+			huh.NewInput().Title("续期或改到期（留空不改，如 +30d / 2027-06-01 / never）").Value(&expireStr),
+		),
+	).Run()
+	if err != nil {
+		return err
+	}
+	var req api.UpdateUserRequest
+	if s := strings.TrimSpace(trafficStr); s != "" {
+		b, err := config.ParseBytes(s)
+		if err != nil {
+			return err
+		}
+		req.TrafficLimitBytes = &b
+	}
+	if s := strings.TrimSpace(speedStr); s != "" {
+		v, err := strconv.Atoi(s)
+		if err != nil || v < 0 {
+			return fmt.Errorf("限速必须是非负整数")
+		}
+		req.SpeedLimitMbps = &v
+	}
+	if s := strings.TrimSpace(expireStr); s != "" {
+		req.ExpireSpec = &s
+	}
+	u, err := client.UpdateUser(name, req)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("已更新 %s（状态: %s，限速: %d Mbps）\n", u.Name, u.Status, u.SpeedLimitMbps)
+	return nil
+}
+
+func menuProtocols(client *api.Client) error {
+	p, err := client.GetProtocols()
+	if err != nil {
+		return err
+	}
+	var target string
+	err = huh.NewSelect[string]().
+		Title("选择要配置的协议（启用后自动同步所有现有用户）").
+		Options(
+			huh.NewOption(fmt.Sprintf("VLESS-Reality（当前: %v，端口 %d）", p.VLESS.Enabled, p.VLESS.ListenPort), "vless"),
+			huh.NewOption(fmt.Sprintf("Hysteria2（当前: %v，端口 %d）", p.Hysteria2.Enabled, p.Hysteria2.ListenPort), "hy2"),
+			huh.NewOption(fmt.Sprintf("Shadowsocks-2022（当前: %v，端口 %d）", p.Shadowsocks.Enabled, p.Shadowsocks.ListenPort), "ss"),
+			huh.NewOption(fmt.Sprintf("Trojan（当前: %v，端口 %d）", p.Trojan.Enabled, p.Trojan.ListenPort), "trojan"),
+		).
+		Value(&target).
+		Run()
+	if err != nil {
+		return err
+	}
+
+	switch target {
+	case "vless":
+		portStr := strconv.Itoa(int(p.VLESS.ListenPort))
+		err = huh.NewForm(huh.NewGroup(
+			huh.NewConfirm().Title("启用 VLESS-Reality").Value(&p.VLESS.Enabled),
+			huh.NewInput().Title("监听端口").Value(&portStr),
+			huh.NewInput().Title("Reality 伪装域名 (SNI)").Value(&p.VLESS.RealityServer),
+		)).Run()
+		if err == nil {
+			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
+				p.VLESS.ListenPort = uint16(port)
+			}
+		}
+	case "hy2":
+		portStr := strconv.Itoa(int(p.Hysteria2.ListenPort))
+		err = huh.NewForm(huh.NewGroup(
+			huh.NewConfirm().Title("启用 Hysteria2").Value(&p.Hysteria2.Enabled),
+			huh.NewInput().Title("监听端口 (UDP)").Value(&portStr),
+			huh.NewInput().Title("证书域名 (SNI)").Value(&p.Hysteria2.SNI),
+			huh.NewInput().Title("证书路径 (certificate_path)").Value(&p.Hysteria2.CertPath),
+			huh.NewInput().Title("私钥路径 (key_path)").Value(&p.Hysteria2.KeyPath),
+		)).Run()
+		if err == nil {
+			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
+				p.Hysteria2.ListenPort = uint16(port)
+			}
+		}
+	case "ss":
+		portStr := strconv.Itoa(int(p.Shadowsocks.ListenPort))
+		err = huh.NewForm(huh.NewGroup(
+			huh.NewConfirm().Title("启用 Shadowsocks-2022").Value(&p.Shadowsocks.Enabled),
+			huh.NewInput().Title("监听端口").Value(&portStr),
+		)).Run()
+		if err == nil {
+			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
+				p.Shadowsocks.ListenPort = uint16(port)
+			}
+		}
+	case "trojan":
+		portStr := strconv.Itoa(int(p.Trojan.ListenPort))
+		err = huh.NewForm(huh.NewGroup(
+			huh.NewConfirm().Title("启用 Trojan").Value(&p.Trojan.Enabled),
+			huh.NewInput().Title("监听端口").Value(&portStr),
+			huh.NewInput().Title("证书域名 (SNI)").Value(&p.Trojan.SNI),
+			huh.NewInput().Title("证书路径 (certificate_path)").Value(&p.Trojan.CertPath),
+			huh.NewInput().Title("私钥路径 (key_path)").Value(&p.Trojan.KeyPath),
+		)).Run()
+		if err == nil {
+			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
+				p.Trojan.ListenPort = uint16(port)
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := client.UpdateProtocols(*p); err != nil {
+		return err
+	}
+	fmt.Println("协议配置已更新并自动同步全部用户。")
+	return nil
+}
+
+func menuBlockedDomains(client *api.Client) error {
+	list, err := client.ListBlocked()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("当前黑名单域名 (%d): %s\n", len(list), strings.Join(list, ", "))
+
+	var op string
+	if err := huh.NewSelect[string]().
+		Title("黑名单操作").
+		Options(
+			huh.NewOption("添加黑名单域名", "add"),
+			huh.NewOption("移除黑名单域名", "del"),
+			huh.NewOption("返回", "back"),
+		).
+		Value(&op).
+		Run(); err != nil || op == "back" {
+		return nil
+	}
+
+	switch op {
+	case "add":
+		var dom string
+		if err := huh.NewInput().Title("输入域名（例如 ping0.cc）").Value(&dom).Run(); err != nil {
+			return err
+		}
+		_, err := client.AddBlocked(dom)
+		if err == nil {
+			fmt.Printf("已拉黑 %s 并生效\n", dom)
+		}
+		return err
+	case "del":
+		if len(list) == 0 {
+			fmt.Println("当前没有黑名单域名。")
+			return nil
+		}
+		opts := make([]huh.Option[string], 0, len(list))
+		for _, d := range list {
+			opts = append(opts, huh.NewOption(d, d))
+		}
+		var dom string
+		if err := huh.NewSelect[string]().Title("选择要移除的域名").Options(opts...).Value(&dom).Run(); err != nil {
+			return err
+		}
+		_, err := client.DelBlocked(dom)
+		if err == nil {
+			fmt.Printf("已移除 %s\n", dom)
+		}
+		return err
+	}
+	return nil
+}
+
+func runInitWizard(cfgPath string) error {
+	cfg := config.Default()
+	has233 := dirHasJSON("/etc/sing-box/conf")
+	hasV01 := fileExists("/etc/proxy-guard/config.yaml")
+
+	var doImport bool
+	if has233 || hasV01 {
+		prompt := "检测到已有 233boy / 旧版 ProxyGuard 配置，是否一键导入用户与协议并接管？"
+		if err := huh.NewConfirm().Title(prompt).Value(&doImport).Run(); err != nil {
+			return err
+		}
+	}
+
+	if doImport {
+		st, err := store.Open(cfg.DBPath())
+		if err != nil {
+			return err
+		}
+		rep, err := core.ImportLegacy(cfg, st, "/etc/sing-box/conf", "/etc/proxy-guard/config.yaml")
+		_ = st.Close()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("已导入协议: %v\n", rep.ImportedProtocols)
+		if len(rep.SkippedProtocols) > 0 {
+			fmt.Printf("注意：以下旧协议 v0.2 暂不支持，已跳过（请知悉）: %v\n", rep.SkippedProtocols)
+		}
+		fmt.Printf("已导入用户 (%d): %v\n", len(rep.ImportedUsers), rep.ImportedUsers)
+	}
+
+	host := cfg.PublicHost
+	limitGB := fmt.Sprintf("%.0f", cfg.Billing.MonthlyLimitGB)
+	defaultSpeed := strconv.Itoa(cfg.DefaultSpeedMbps)
+	billingMode := cfg.Billing.Mode
+	resetDay := strconv.Itoa(cfg.Billing.ResetDay)
+	enableVLESS := cfg.Protocols.VLESS.Enabled || !doImport
+	enableSS := cfg.Protocols.Shadowsocks.Enabled
+
+	err := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().Title("服务器公网 IP 或域名（用于生成分享链接）").Value(&host),
+			huh.NewSelect[string]().Title("VPS 流量计费口径").Options(
+				huh.NewOption("双向合计 (in_plus_out)", "in_plus_out"),
+				huh.NewOption("仅计算流出 (out_only)", "out_only"),
+				huh.NewOption("取上下行较大值 (max)", "max"),
+			).Value(&billingMode),
+			huh.NewInput().Title("每月流量重置日（1-31）").Value(&resetDay),
+			huh.NewInput().Title("机器每月总流量上限 GB（达 95% 自动停代理，0 不限）").Value(&limitGB),
+			huh.NewInput().Title("默认单用户限速 Mbps（0 不限）").Value(&defaultSpeed),
+			huh.NewConfirm().Title("启用 VLESS-Reality（自动生成密钥）").Value(&enableVLESS),
+			huh.NewConfirm().Title("启用 Shadowsocks-2022（自动生成主密钥）").Value(&enableSS),
+		),
+	).Run()
+	if err != nil {
+		return err
+	}
+
+	cfg.PublicHost = strings.TrimSpace(host)
+	cfg.Billing.Mode = billingMode
+	if d, err := strconv.Atoi(strings.TrimSpace(resetDay)); err == nil && d >= 1 && d <= 31 {
+		cfg.Billing.ResetDay = d
+	}
+	if g, err := strconv.ParseFloat(strings.TrimSpace(limitGB), 64); err == nil && g >= 0 {
+		cfg.Billing.MonthlyLimitGB = g
+	}
+	if sp, err := strconv.Atoi(strings.TrimSpace(defaultSpeed)); err == nil && sp >= 0 {
+		cfg.DefaultSpeedMbps = sp
+	}
+	cfg.Protocols.VLESS.Enabled = enableVLESS
+	if enableVLESS && cfg.Protocols.VLESS.RealityPrivateKey == "" {
+		priv, pub, sid, err := config.GenerateRealityKeys()
+		if err != nil {
+			return err
+		}
+		cfg.Protocols.VLESS.RealityPrivateKey = priv
+		cfg.Protocols.VLESS.RealityPublicKey = pub
+		cfg.Protocols.VLESS.RealityShortID = sid
+	}
+	cfg.Protocols.Shadowsocks.Enabled = enableSS
+	if enableSS && cfg.Protocols.Shadowsocks.Password == "" {
+		pw, err := config.GenerateSS2022Key(cfg.Protocols.Shadowsocks.Method)
+		if err != nil {
+			return err
+		}
+		cfg.Protocols.Shadowsocks.Password = pw
+	}
+
+	if err := config.Save(cfgPath, cfg); err != nil {
+		return err
+	}
+	fmt.Printf("配置已写入 %s\n", cfgPath)
+	return nil
+}
+
+func pickUser(client *api.Client, title string) (string, error) {
+	users, err := client.ListUsers()
+	if err != nil {
+		return "", err
+	}
+	if len(users) == 0 {
+		fmt.Println("当前还没有用户，请先使用 pg add 添加。")
+		return "", nil
+	}
+	opts := make([]huh.Option[string], 0, len(users))
+	for _, u := range users {
+		label := fmt.Sprintf("%s  [%s | %s / %s | %d Mbps]",
+			u.Name, u.Status, config.FormatBytes(u.UsedBytes), formatLimit(u.TrafficLimitBytes), u.SpeedLimitMbps)
+		opts = append(opts, huh.NewOption(label, u.Name))
+	}
+	var chosen string
+	if err := huh.NewSelect[string]().Title(title).Options(opts...).Value(&chosen).Run(); err != nil {
+		return "", err
+	}
+	return chosen, nil
+}
+
+func printStatus(client *api.Client, user string) error {
+	if user != "" {
+		d, err := client.GetUser(user)
+		if err != nil {
+			return err
+		}
+		u := d.User
+		fmt.Printf("用户: %s  状态: %s\n", u.Name, u.Status)
+		fmt.Printf("流量: %s / %s  限速: %s  到期: %s\n",
+			config.FormatBytes(u.UsedBytes), formatLimit(u.TrafficLimitBytes), formatSpeed(u.SpeedLimitMbps), formatExpire(u.ExpireAt))
+		fmt.Printf("当前连接数: %d  近10分钟来源IP: %s\n", u.ActiveConns, strings.Join(u.OnlineIPs, ", "))
+		if len(d.TopDomains) > 0 {
+			rows := make([][]string, 0, len(d.TopDomains))
+			for _, dm := range d.TopDomains {
+				rows = append(rows, []string{dm.Domain, strconv.FormatInt(dm.Conns, 10), strconv.FormatInt(dm.BlockedHits, 10)})
+			}
+			t := table.New().Border(lipgloss.NormalBorder()).Headers("近24小时 Top 域名", "连接数", "被拦截").Rows(rows...)
+			fmt.Println(t)
+		}
+		return nil
+	}
+
+	st, err := client.Status()
+	if err != nil {
+		return err
+	}
+	h := st.Host
+	guardState := "正常"
+	if h.Stopped95 {
+		guardState = "已达 95% 停服保护"
+	}
+	fmt.Printf("机器负载: CPU %.1f%% | 内存 %.1f%% (%d/%d MB) | 网卡: %s\n",
+		h.CPUPercent, h.MemPercent, h.MemUsedMB, h.MemTotalMB, h.WANInterface)
+	fmt.Printf("本月总流量 (%s): %s / %s | 状态: %s\n",
+		h.CycleKey, config.FormatBytes(h.CycleBytes), formatLimit(h.LimitBytes), guardState)
+	fmt.Printf("已启用协议: %s\n\n", strings.Join(st.EnabledProtocols, ", "))
+
+	if len(st.Users) == 0 {
+		fmt.Println("暂无用户（运行 pg add 添加拼车用户）。")
+		return nil
+	}
+	rows := make([][]string, 0, len(st.Users))
+	for _, u := range st.Users {
+		rows = append(rows, []string{
+			u.Name,
+			u.Status,
+			fmt.Sprintf("%s / %s", config.FormatBytes(u.UsedBytes), formatLimit(u.TrafficLimitBytes)),
+			formatSpeed(u.SpeedLimitMbps),
+			formatExpire(u.ExpireAt),
+			fmt.Sprintf("%d IP / %d 连接", len(u.OnlineIPs), u.ActiveConns),
+		})
+	}
+	t := table.New().
+		Border(lipgloss.NormalBorder()).
+		Headers("用户", "状态", "流量 (已用/上限)", "限速", "到期", "在线情况").
+		Rows(rows...)
+	fmt.Println(t)
+	return nil
+}
+
+func printShareLinks(links []core.ShareLink, withQR bool) {
+	if len(links) == 0 {
+		fmt.Println("当前未启用任何代理协议。")
+		return
+	}
+	for _, l := range links {
+		fmt.Printf("\n[%s]\n%s\n", strings.ToUpper(l.Protocol), l.URI)
+		if withQR {
+			qrterminal.GenerateHalfBlock(l.URI, qrterminal.L, os.Stdout)
+		}
+	}
+}
+
+func formatLimit(b int64) string {
+	if b <= 0 {
+		return "不限"
+	}
+	return config.FormatBytes(b)
+}
+
+func formatSpeed(mbps int) string {
+	if mbps <= 0 {
+		return "不限"
+	}
+	return fmt.Sprintf("%d Mbps", mbps)
+}
+
+func formatExpire(ts int64) string {
+	if ts <= 0 {
+		return "永久"
+	}
+	return time.Unix(ts, 0).Format("2006-01-02")
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+func dirHasJSON(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && e.Name() != "00-pg-guard.json" {
+			return true
+		}
+	}
+	return false
+}
