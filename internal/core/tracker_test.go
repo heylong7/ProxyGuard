@@ -86,6 +86,10 @@ func TestTrackerRateLimitAndByteCounting(t *testing.T) {
 	if deltas["alice"] != wantBytes {
 		t.Fatalf("expected %d counted bytes via CounterConn, got %d", wantBytes, deltas["alice"])
 	}
+	auditRows := tr.FlushAudit(time.Now().Truncate(time.Minute).Unix())
+	if len(auditRows) != 1 || auditRows[0].Domain != "example.com" || auditRows[0].Bytes != wantBytes {
+		t.Fatalf("expected audit row with %d bytes for example.com, got %+v", wantBytes, auditRows)
+	}
 }
 
 func TestTrackerInstantKickOnDisable(t *testing.T) {
@@ -171,6 +175,20 @@ func TestEmbeddedSingBoxStartAndReload(t *testing.T) {
 	if err := eng.Reload(cfg, users, false); err != nil {
 		t.Fatalf("embedded sing-box Reload failed: %v", err)
 	}
+
+	// Reload with broken protocol config must fail without killing the running engine.
+	badCfg := *cfg
+	badCfg.Protocols.Trojan.Enabled = true
+	badCfg.Protocols.Trojan.ListenPort = freePort(t)
+	badCfg.Protocols.Trojan.CertPath = "/nonexistent/cert.pem"
+	badCfg.Protocols.Trojan.KeyPath = "/nonexistent/key.pem"
+	if err := eng.Reload(&badCfg, users, false); err == nil {
+		t.Fatal("expected Reload with nonexistent Trojan cert to fail")
+	}
+	if !eng.Running() {
+		t.Fatal("expected previous engine instance to stay running after failed Reload")
+	}
+
 	links := BuildShareLinks(cfg, users[0])
 	if len(links) != 2 {
 		t.Fatalf("expected 2 share links (vless + shadowsocks), got %d", len(links))

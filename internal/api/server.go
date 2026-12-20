@@ -33,6 +33,7 @@ type UserView struct {
 type DomainSummary struct {
 	Domain      string `json:"domain"`
 	Conns       int64  `json:"conns"`
+	Bytes       int64  `json:"bytes"`
 	BlockedHits int64  `json:"blocked_hits"`
 }
 
@@ -255,6 +256,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 			domMap[row.Domain] = ds
 		}
 		ds.Conns += row.Conns
+		ds.Bytes += row.Bytes
 		if row.BlockedRule != "" {
 			ds.BlockedHits += row.Conns
 		}
@@ -436,23 +438,33 @@ func (s *Server) handleAddBlocked(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !exists {
-		s.cfg.BlockedDomains = append(s.cfg.BlockedDomains, dom)
-		sort.Strings(s.cfg.BlockedDomains)
-		if err := config.Save(s.cfgPath, s.cfg); err != nil {
-			s.mu.Unlock()
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
+	if exists {
+		list := append([]string(nil), s.cfg.BlockedDomains...)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, list)
+		return
 	}
+	prevCfg := *s.cfg
+	prevCfg.BlockedDomains = append([]string(nil), s.cfg.BlockedDomains...)
+	nextCfg := prevCfg
+	nextCfg.BlockedDomains = append(append([]string(nil), prevCfg.BlockedDomains...), dom)
+	sort.Strings(nextCfg.BlockedDomains)
+	if err := config.Save(s.cfgPath, &nextCfg); err != nil {
+		s.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	*s.cfg = nextCfg
 	list := append([]string(nil), s.cfg.BlockedDomains...)
 	s.mu.Unlock()
 
-	if !exists {
-		if err := s.reloadEngine(); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
+	if err := s.reloadEngine(); err != nil {
+		s.mu.Lock()
+		*s.cfg = prevCfg
+		_ = config.Save(s.cfgPath, s.cfg)
+		s.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -474,22 +486,32 @@ func (s *Server) handleDelBlocked(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered = append(filtered, d)
 	}
-	if removed {
-		s.cfg.BlockedDomains = filtered
-		if err := config.Save(s.cfgPath, s.cfg); err != nil {
-			s.mu.Unlock()
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
+	if !removed {
+		list := append([]string(nil), s.cfg.BlockedDomains...)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, list)
+		return
 	}
+	prevCfg := *s.cfg
+	prevCfg.BlockedDomains = append([]string(nil), s.cfg.BlockedDomains...)
+	nextCfg := prevCfg
+	nextCfg.BlockedDomains = filtered
+	if err := config.Save(s.cfgPath, &nextCfg); err != nil {
+		s.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	*s.cfg = nextCfg
 	list := append([]string(nil), s.cfg.BlockedDomains...)
 	s.mu.Unlock()
 
-	if removed {
-		if err := s.reloadEngine(); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
+	if err := s.reloadEngine(); err != nil {
+		s.mu.Lock()
+		*s.cfg = prevCfg
+		_ = config.Save(s.cfgPath, s.cfg)
+		s.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -531,20 +553,28 @@ func (s *Server) handleUpdateProtocols(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	s.cfg.Protocols = p
-	s.cfg.ApplyDefaults()
-	err := config.Save(s.cfgPath, s.cfg)
-	s.mu.Unlock()
-	if err != nil {
+	prevCfg := *s.cfg
+	nextCfg := prevCfg
+	nextCfg.Protocols = p
+	nextCfg.ApplyDefaults()
+	if err := config.Save(s.cfgPath, &nextCfg); err != nil {
+		s.mu.Unlock()
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	*s.cfg = nextCfg
+	s.mu.Unlock()
+
 	// Reloading engine automatically syncs ALL existing SQLite users into newly enabled protocols.
 	if err := s.reloadEngine(); err != nil {
+		s.mu.Lock()
+		*s.cfg = prevCfg
+		_ = config.Save(s.cfgPath, s.cfg)
+		s.mu.Unlock()
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, nextCfg.Protocols)
 }
 
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {

@@ -199,6 +199,7 @@ func (in *Investigator) toolUserActivity(user string, hours int) string {
 	type domAgg struct {
 		Domain      string `json:"domain"`
 		Conns       int64  `json:"conns"`
+		Bytes       int64  `json:"bytes"`
 		BlockedHits int64  `json:"blocked_hits"`
 		Rules       string `json:"rules,omitempty"`
 	}
@@ -217,6 +218,7 @@ func (in *Investigator) toolUserActivity(user string, hours int) string {
 			doms[r.Domain] = d
 		}
 		d.Conns += r.Conns
+		d.Bytes += r.Bytes
 		if r.BlockedRule != "" {
 			d.BlockedHits += r.Conns
 			d.Rules = r.BlockedRule

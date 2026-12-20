@@ -37,9 +37,12 @@ var geoLocationDomains = []string{
 }
 
 type Engine struct {
-	mu      sync.Mutex
-	inst    *box.Box
-	tracker *Tracker
+	mu          sync.Mutex
+	inst        *box.Box
+	tracker     *Tracker
+	lastCfg     *config.Config
+	lastUsers   []store.User
+	lastStopped bool
 }
 
 func NewEngine(tracker *Tracker) *Engine {
@@ -268,11 +271,57 @@ func (e *Engine) Start(cfg *config.Config, users []store.User, proxyStopped bool
 func (e *Engine) Reload(cfg *config.Config, users []store.User, proxyStopped bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	if proxyStopped {
+		if e.inst != nil {
+			_ = e.inst.Close()
+			e.inst = nil
+		}
+		return e.startLocked(cfg, users, true)
+	}
+
+	// Validate & construct the new instance BEFORE stopping the running one.
+	ctx := minimalBoxContext(context.Background())
+	opts, err := BuildOptions(ctx, cfg, users, false)
+	if err != nil {
+		return err
+	}
+	var newInst *box.Box
+	if len(opts.Inbounds) > 0 {
+		newInst, err = box.New(box.Options{
+			Context: ctx,
+			Options: opts,
+		})
+		if err != nil {
+			return fmt.Errorf("init sing-box: %w", err)
+		}
+		newInst.Router().AppendTracker(e.tracker)
+	}
+
+	prevCfg, prevUsers, prevStopped := e.lastCfg, e.lastUsers, e.lastStopped
 	if e.inst != nil {
 		_ = e.inst.Close()
 		e.inst = nil
 	}
-	return e.startLocked(cfg, users, proxyStopped)
+
+	e.tracker.SetIPLimit(cfg.Alerts.MaxSourceIPs10m, cfg.Alerts.EnforceMaxIPs)
+	e.tracker.SyncUsers(users, cfg.DefaultSpeedMbps, time.Now().Unix())
+
+	if newInst != nil {
+		if err := newInst.Start(); err != nil {
+			_ = newInst.Close()
+			if prevCfg != nil {
+				_ = e.startLocked(prevCfg, prevUsers, prevStopped)
+			}
+			return fmt.Errorf("start sing-box: %w", err)
+		}
+		e.inst = newInst
+	}
+	cfgCopy := *cfg
+	e.lastCfg = &cfgCopy
+	e.lastUsers = append([]store.User(nil), users...)
+	e.lastStopped = false
+	return nil
 }
 
 func (e *Engine) Stop() error {
@@ -293,6 +342,10 @@ func (e *Engine) startLocked(cfg *config.Config, users []store.User, proxyStoppe
 
 	if proxyStopped {
 		e.tracker.KickAll()
+		cfgCopy := *cfg
+		e.lastCfg = &cfgCopy
+		e.lastUsers = append([]store.User(nil), users...)
+		e.lastStopped = true
 		return nil
 	}
 
@@ -302,6 +355,10 @@ func (e *Engine) startLocked(cfg *config.Config, users []store.User, proxyStoppe
 		return err
 	}
 	if len(opts.Inbounds) == 0 {
+		cfgCopy := *cfg
+		e.lastCfg = &cfgCopy
+		e.lastUsers = append([]store.User(nil), users...)
+		e.lastStopped = false
 		return nil
 	}
 
@@ -318,5 +375,9 @@ func (e *Engine) startLocked(cfg *config.Config, users []store.User, proxyStoppe
 		return fmt.Errorf("start sing-box: %w", err)
 	}
 	e.inst = inst
+	cfgCopy := *cfg
+	e.lastCfg = &cfgCopy
+	e.lastUsers = append([]store.User(nil), users...)
+	e.lastStopped = false
 	return nil
 }

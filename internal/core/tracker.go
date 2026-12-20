@@ -74,7 +74,7 @@ type auditKey struct {
 
 type auditAgg struct {
 	conns int64
-	bytes int64
+	bytes singatomic.Int64
 }
 
 // Tracker implements sing-box adapter.ConnectionTracker.
@@ -256,13 +256,13 @@ func (t *Tracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata 
 		return conn
 	}
 	blockedTag := blockedOutboundTag(matchOutbound)
-	ur, allowed := t.admitAndRecord(user, metadata, blockedTag)
+	ur, domBytes, allowed := t.admitAndRecord(user, metadata, blockedTag)
 	if !allowed || blockedTag != "" {
 		_ = conn.Close()
 		return conn
 	}
 
-	counted := bufio.NewInt64CounterConn(conn, []*singatomic.Int64{&ur.readBytes}, []*singatomic.Int64{&ur.writBytes})
+	counted := bufio.NewInt64CounterConn(conn, []*singatomic.Int64{&ur.readBytes, domBytes}, []*singatomic.Int64{&ur.writBytes, domBytes})
 	connCtx, cancel := context.WithCancel(context.Background())
 	rc := &rateConn{
 		Conn:    counted,
@@ -281,13 +281,13 @@ func (t *Tracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn,
 		return conn
 	}
 	blockedTag := blockedOutboundTag(matchOutbound)
-	ur, allowed := t.admitAndRecord(user, metadata, blockedTag)
+	ur, domBytes, allowed := t.admitAndRecord(user, metadata, blockedTag)
 	if !allowed || blockedTag != "" {
 		_ = conn.Close()
 		return conn
 	}
 
-	counted := bufio.NewInt64CounterPacketConn(conn, []*singatomic.Int64{&ur.readBytes}, nil, []*singatomic.Int64{&ur.writBytes}, nil)
+	counted := bufio.NewInt64CounterPacketConn(conn, []*singatomic.Int64{&ur.readBytes, domBytes}, nil, []*singatomic.Int64{&ur.writBytes, domBytes}, nil)
 	connCtx, cancel := context.WithCancel(context.Background())
 	rpc := &ratePacketConn{
 		PacketConn: counted,
@@ -315,7 +315,7 @@ func blockedOutboundTag(out adapter.Outbound) string {
 	return ""
 }
 
-func (t *Tracker) admitAndRecord(user string, metadata adapter.InboundContext, blockedTag string) (*userRuntime, bool) {
+func (t *Tracker) admitAndRecord(user string, metadata adapter.InboundContext, blockedTag string) (*userRuntime, *singatomic.Int64, bool) {
 	now := t.now()
 	nowUnix := now.Unix()
 	srcIP := ""
@@ -395,7 +395,7 @@ func (t *Tracker) admitAndRecord(user string, metadata adapter.InboundContext, b
 			Time:     now,
 		})
 	}
-	return ur, allowed
+	return ur, &agg.bytes, allowed
 }
 
 func (t *Tracker) registerConn(user string, c io.Closer, cancel context.CancelFunc) {
@@ -468,7 +468,7 @@ func (t *Tracker) FlushAudit(minuteTS int64) []store.AuditMinute {
 			Domain:      k.domain,
 			SourceIP:    k.sourceIP,
 			Conns:       v.conns,
-			Bytes:       v.bytes,
+			Bytes:       v.bytes.Swap(0),
 			BlockedRule: k.blockedRule,
 		})
 	}
