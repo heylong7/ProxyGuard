@@ -1,0 +1,14 @@
+[Unit]
+Description=ProxyGuard - Standalone Carpool Proxy & Guard Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/proxy-guard serve -c /etc/proxy-guard/config.yaml
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

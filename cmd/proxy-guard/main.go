@@ -8,10 +8,13 @@ import (
 	"syscall"
 
 	"proxy-guard/internal/api"
+	"proxy-guard/internal/backup"
+	"proxy-guard/internal/bot"
 	"proxy-guard/internal/cli"
 	"proxy-guard/internal/config"
 	"proxy-guard/internal/core"
 	"proxy-guard/internal/guard"
+	"proxy-guard/internal/llm"
 	"proxy-guard/internal/store"
 )
 
@@ -37,8 +40,23 @@ func runServe(cfgPath string) error {
 	tracker := core.NewTracker(cfg.DefaultSpeedMbps)
 	eng := core.NewEngine(tracker)
 	hostGuard := guard.NewHostGuard(cfg, st)
+	investigator := llm.NewInvestigator(cfg.LLM, st, tracker, hostGuard)
+
+	backupFn := func(outPath string) (string, error) {
+		return backup.Create(cfgPath, cfg, st, outPath)
+	}
+
+	tgBot, err := bot.Start(cfg, st, eng, hostGuard, investigator, backupFn)
+	if err != nil {
+		log.Printf("Telegram Bot 启动失败（不影响代理主服务）: %v", err)
+	}
+	defer tgBot.Stop()
+
 	detector := guard.NewDetector(cfg, st, func(a store.Alert) {
 		log.Printf("[ALERT][%s][%s] %s", a.AlertType, a.User, a.Summary)
+		if tgBot != nil {
+			tgBot.NotifyAlert(a)
+		}
 	})
 	tracker.SetOnBlocked(detector.HandleBlocked)
 
@@ -61,7 +79,7 @@ func runServe(cfgPath string) error {
 	}
 	defer sched.Stop()
 
-	srv := api.NewServer(cfgPath, cfg, st, eng, hostGuard, nil)
+	srv := api.NewServer(cfgPath, cfg, st, eng, hostGuard, backupFn)
 	if err := srv.Start(); err != nil {
 		return err
 	}
