@@ -36,8 +36,6 @@ ProxyGuard 一键部署脚本 (配合 233boy/sing-box 落地机使用)
       --reset-day <1-31>  指定每月流量账期重置日 (1-31，默认: 1，不足该天数的月份按月底重置)
       --tg-token <token>  指定 Telegram Bot Token
       --tg-admin <ids>    指定 Telegram 管理员数字 ID (逗号分隔)
-      --relay <spec>      指定中转映射 <名称>=<IP1,IP2>[:exclusive] (可多次传入)
-      --relay-ufw         为 --relay 指定的中转 IP 同步添加代理端口 ufw allow 白名单
   -c <config.yaml>        自定义主配置文件路径 (默认: /etc/proxy-guard/config.yaml)
   -h, --help              显示此帮助信息
 EOF
@@ -65,11 +63,7 @@ while [[ $# -gt 0 ]]; do
       FORWARD_ARGS+=("-y")
       shift
       ;;
-    --relay-ufw)
-      FORWARD_ARGS+=("--relay-ufw")
-      shift
-      ;;
-    --billing-mode|--reset-day|--tg-token|--tg-admin|--relay|-c|--data-dir|--log-file)
+    --billing-mode|--reset-day|--tg-token|--tg-admin|-c|--data-dir|--log-file)
       [[ $# -ge 2 ]] || fatal "$1 需要参数值"
       FORWARD_ARGS+=("$1" "$2")
       shift 2
