@@ -14,7 +14,7 @@ import (
 type User struct {
 	ID                uint      `gorm:"primaryKey" json:"id"`
 	Name              string    `gorm:"uniqueIndex;not null" json:"name"`
-	UUID              string    `gorm:"not null" json:"uuid"`
+	UUID              string    `gorm:"index;not null" json:"uuid"`
 	SSKey             string    `gorm:"not null" json:"ss_key"`
 	Enabled           bool      `gorm:"not null;default:true" json:"enabled"`
 	TrafficLimitBytes int64     `gorm:"not null;default:0" json:"traffic_limit_bytes"`
@@ -123,6 +123,14 @@ func (s *Store) ListUsers() ([]User, error) {
 func (s *Store) GetUser(name string) (*User, error) {
 	var u User
 	if err := s.DB.Where("name = ?", name).First(&u).Error; err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *Store) GetUserByUUID(uid string) (*User, error) {
+	var u User
+	if err := s.DB.Where("uuid = ?", uid).First(&u).Error; err != nil {
 		return nil, err
 	}
 	return &u, nil

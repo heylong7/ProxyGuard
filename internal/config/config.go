@@ -36,9 +36,10 @@ type Config struct {
 	BlockedDomains   []string        `yaml:"blocked_domains,omitempty"`
 	RuleSets         []RuleSetConfig `yaml:"rule_sets,omitempty"`
 	Alerts           AlertConfig     `yaml:"alerts"`
-	Telegram         TelegramConfig  `yaml:"telegram,omitempty"`
-	LLM              LLMConfig       `yaml:"llm,omitempty"`
-	Backup           BackupConfig    `yaml:"backup,omitempty"`
+	Telegram         TelegramConfig     `yaml:"telegram,omitempty"`
+	LLM              LLMConfig          `yaml:"llm,omitempty"`
+	Subscription     SubscriptionConfig `yaml:"subscription,omitempty"`
+	Backup           BackupConfig       `yaml:"backup,omitempty"`
 }
 
 type BillingConfig struct {
@@ -117,6 +118,11 @@ type LLMConfig struct {
 	BaseURL string `yaml:"base_url,omitempty"`
 	APIKey  string `yaml:"api_key,omitempty"`
 	Model   string `yaml:"model,omitempty"`
+}
+
+type SubscriptionConfig struct {
+	Listen  string `yaml:"listen,omitempty"`
+	BaseURL string `yaml:"base_url,omitempty"`
 }
 
 type BackupConfig struct {

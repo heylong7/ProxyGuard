@@ -95,7 +95,7 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 				return err
 			}
 			fmt.Printf("已添加用户 %s\n", resp.User.Name)
-			printShareLinks(resp.Links, false)
+			printShareLinks(resp.Links, resp.SubURL, false)
 			return nil
 		},
 	}
@@ -223,7 +223,7 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			printShareLinks(d.Links, showQR)
+			printShareLinks(d.Links, d.SubURL, showQR)
 			return nil
 		},
 	}

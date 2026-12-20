@@ -107,7 +107,7 @@ func menuAddUser(client *api.Client) error {
 		return err
 	}
 	fmt.Printf("已添加用户 %s\n", resp.User.Name)
-	printShareLinks(resp.Links, false)
+	printShareLinks(resp.Links, resp.SubURL, false)
 	return nil
 }
 
@@ -144,13 +144,13 @@ func menuManageUser(client *api.Client) error {
 		if err != nil {
 			return err
 		}
-		printShareLinks(d.Links, false)
+		printShareLinks(d.Links, d.SubURL, false)
 	case "qr":
 		d, err := client.GetUser(name)
 		if err != nil {
 			return err
 		}
-		printShareLinks(d.Links, true)
+		printShareLinks(d.Links, d.SubURL, true)
 	case "edit":
 		return menuEditUser(client, name)
 	case "reset":
@@ -539,7 +539,13 @@ func printStatus(client *api.Client, user string) error {
 	return nil
 }
 
-func printShareLinks(links []core.ShareLink, withQR bool) {
+func printShareLinks(links []core.ShareLink, subURL string, withQR bool) {
+	if subURL != "" {
+		fmt.Printf("\n[SUB-STORE 订阅地址]\n%s\n", subURL)
+		if withQR {
+			qrterminal.GenerateHalfBlock(subURL, qrterminal.L, os.Stdout)
+		}
+	}
 	if len(links) == 0 {
 		fmt.Println("当前未启用任何代理协议。")
 		return

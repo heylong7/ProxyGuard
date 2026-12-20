@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -48,6 +49,7 @@ type StatusResponse struct {
 type UserDetailResponse struct {
 	User       UserView         `json:"user"`
 	Links      []core.ShareLink `json:"links"`
+	SubURL     string           `json:"sub_url,omitempty"`
 	TopDomains []DomainSummary  `json:"top_domains"`
 }
 
@@ -61,8 +63,9 @@ type AddUserRequest struct {
 }
 
 type AddUserResponse struct {
-	User  UserView         `json:"user"`
-	Links []core.ShareLink `json:"links"`
+	User   UserView         `json:"user"`
+	Links  []core.ShareLink `json:"links"`
+	SubURL string           `json:"sub_url,omitempty"`
 }
 
 type UpdateUserRequest struct {
@@ -93,6 +96,7 @@ type Server struct {
 	engine     *core.Engine
 	host       *guard.HostGuard
 	backupFunc func(outPath string) (string, error)
+	subSrv     *SubServer
 	srv        *http.Server
 	ln         net.Listener
 }
@@ -105,6 +109,7 @@ func NewServer(cfgPath string, cfg *config.Config, st *store.Store, eng *core.En
 		engine:     eng,
 		host:       host,
 		backupFunc: backupFn,
+		subSrv:     NewSubServer(cfg, st),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", s.handleStatus)
@@ -138,10 +143,16 @@ func (s *Server) Start() error {
 	go func() {
 		_ = s.srv.Serve(ln)
 	}()
+	if err := s.subSrv.Reload(s.cfg); err != nil {
+		log.Printf("订阅接口启动失败（不影响代理主服务）: %v", err)
+	}
 	return nil
 }
 
 func (s *Server) Close() error {
+	if s.subSrv != nil {
+		s.subSrv.Close()
+	}
 	if s.srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -272,6 +283,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	links := core.BuildShareLinks(s.cfg, *u)
+	subURL := core.BuildSubURL(s.cfg, *u)
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, UserDetailResponse{
@@ -282,6 +294,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 			OnlineIPs:   ips,
 		},
 		Links:      links,
+		SubURL:     subURL,
 		TopDomains: top,
 	})
 }
@@ -340,10 +353,12 @@ func (s *Server) handleAddUser(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	links := core.BuildShareLinks(s.cfg, *u)
+	subURL := core.BuildSubURL(s.cfg, *u)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusCreated, AddUserResponse{
-		User:  UserView{User: *u, Status: u.StatusText(time.Now().Unix())},
-		Links: links,
+		User:   UserView{User: *u, Status: u.StatusText(time.Now().Unix())},
+		Links:  links,
+		SubURL: subURL,
 	})
 }
 
@@ -574,6 +589,7 @@ func (s *Server) handleUpdateProtocols(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.subSrv.UpdateConfig(&nextCfg)
 	writeJSON(w, http.StatusOK, nextCfg.Protocols)
 }
 

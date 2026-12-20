@@ -3,7 +3,9 @@ package core
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/url"
+	"strings"
 
 	"proxy-guard/internal/config"
 	"proxy-guard/internal/store"
@@ -96,4 +98,42 @@ func BuildShareLinks(cfg *config.Config, u store.User) []ShareLink {
 	}
 
 	return out
+}
+
+// BuildSubURL returns the read-only subscription URL for Sub-Store or clients,
+// or an empty string when subscription serving is disabled.
+func BuildSubURL(cfg *config.Config, u store.User) string {
+	base := strings.TrimRight(strings.TrimSpace(cfg.Subscription.BaseURL), "/")
+	if base != "" {
+		return base + "/sub/" + u.UUID
+	}
+	listen := strings.TrimSpace(cfg.Subscription.Listen)
+	if listen == "" {
+		return ""
+	}
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		return ""
+	}
+	host := strings.TrimSpace(cfg.PublicHost)
+	if host == "" {
+		host = "YOUR_SERVER_IP"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/sub/" + u.UUID
+}
+
+// BuildSubUserInfo formats the standard Subscription-Userinfo header value.
+// Unlimited traffic or permanent expiry omit total/expire so clients don't render 0B or 1970-01-01.
+func BuildSubUserInfo(u store.User) string {
+	parts := []string{
+		"upload=0",
+		fmt.Sprintf("download=%d", u.UsedBytes),
+	}
+	if u.TrafficLimitBytes > 0 {
+		parts = append(parts, fmt.Sprintf("total=%d", u.TrafficLimitBytes))
+	}
+	if u.ExpireAt > 0 {
+		parts = append(parts, fmt.Sprintf("expire=%d", u.ExpireAt))
+	}
+	return strings.Join(parts, "; ")
 }
