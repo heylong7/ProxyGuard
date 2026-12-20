@@ -20,8 +20,10 @@ type User struct {
 	TrafficLimitBytes int64     `gorm:"not null;default:0" json:"traffic_limit_bytes"`
 	UsedBytes         int64     `gorm:"not null;default:0" json:"used_bytes"`
 	SpeedLimitMbps    int       `gorm:"not null;default:0" json:"speed_limit_mbps"`
-	ExpireAt          int64     `gorm:"not null;default:0" json:"expire_at"`
-	ResetDay          int       `gorm:"not null;default:0" json:"reset_day"`
+	ExpireAt           int64     `gorm:"not null;default:0" json:"expire_at"`
+	ExpireWarnedFor    int64     `gorm:"not null;default:0" json:"-"`
+	ExpiredNotifiedFor int64     `gorm:"not null;default:0" json:"-"`
+	ResetDay           int       `gorm:"not null;default:0" json:"reset_day"`
 	LastResetCycle    string    `gorm:"not null;default:''" json:"last_reset_cycle"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`

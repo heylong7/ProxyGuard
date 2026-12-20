@@ -82,9 +82,15 @@ func (b *Bot) NotifyAlert(a store.Alert) {
 	var opts []any
 	if a.User != "" && a.User != "system" {
 		menu := &tele.ReplyMarkup{}
-		btnLimit := menu.Data("限速 10 Mbps", "quick_limit10", a.User)
-		btnBan := menu.Data("立即禁用", "quick_ban", a.User)
-		menu.Inline(menu.Row(btnLimit, btnBan))
+		if a.AlertType == "user_expiring" || a.AlertType == "user_expired" {
+			btn1m := menu.Data("续 1 个月", "quick_renew30", a.User)
+			btn3m := menu.Data("续 3 个月", "quick_renew90", a.User)
+			menu.Inline(menu.Row(btn1m, btn3m))
+		} else {
+			btnLimit := menu.Data("限速 10 Mbps", "quick_limit10", a.User)
+			btnBan := menu.Data("立即禁用", "quick_ban", a.User)
+			menu.Inline(menu.Row(btnLimit, btnBan))
+		}
 		opts = append(opts, menu)
 	}
 	for id := range b.admins {
@@ -99,7 +105,7 @@ func (b *Bot) registerHandlers() {
 		if !b.isAdminPrivate(c) {
 			return nil
 		}
-		return c.Send("ProxyGuard 运维助手已就绪。\n可用指令：/status /users /limit /ban /unban /backup /clear\n直接发自然语言即可让 AI 免登录 SSH 查案。")
+		return c.Send("ProxyGuard 运维助手已就绪。\n可用指令：/status /users /renew /limit /ban /unban /backup /clear\n直接发自然语言即可让 AI 免登录 SSH 查案。")
 	})
 
 	b.tb.Handle("/status", func(c tele.Context) error {
@@ -159,6 +165,25 @@ func (b *Bot) registerHandlers() {
 				u.Name, u.StatusText(now), config.FormatBytes(u.UsedBytes), lim, sp, exp, len(sn.SourceIPs10m), sn.ActiveConns)
 		}
 		return c.Send(sb.String())
+	})
+
+	b.tb.Handle("/renew", func(c tele.Context) error {
+		if !b.isAdminPrivate(c) {
+			return nil
+		}
+		args := c.Args()
+		if len(args) < 1 || len(args) > 2 {
+			return c.Send("用法: /renew <用户名> [天数或日期，默认 +30d，如 30d / +90d / 2027-06-01 / never]")
+		}
+		spec := "+30d"
+		if len(args) == 2 {
+			spec = args[1]
+		}
+		expStr, err := b.renewUser(args[0], spec)
+		if err != nil {
+			return c.Send("续期失败: " + err.Error())
+		}
+		return c.Send(fmt.Sprintf("已为 %s 续期，新到期时间：%s（即时生效）", args[0], expStr))
 	})
 
 	b.tb.Handle("/limit", func(c tele.Context) error {
@@ -235,6 +260,14 @@ func (b *Bot) registerHandlers() {
 		return c.Send("已清空 AI 对话上下文。")
 	})
 
+	b.tb.Handle(&tele.InlineButton{Unique: "quick_renew30"}, func(c tele.Context) error {
+		return b.handleQuickRenew(c, "+30d", "已续 1 个月")
+	})
+
+	b.tb.Handle(&tele.InlineButton{Unique: "quick_renew90"}, func(c tele.Context) error {
+		return b.handleQuickRenew(c, "+90d", "已续 3 个月")
+	})
+
 	b.tb.Handle(&tele.InlineButton{Unique: "quick_limit10"}, func(c tele.Context) error {
 		if !b.isAdminPrivate(c) {
 			return c.Respond()
@@ -282,6 +315,41 @@ func (b *Bot) registerHandlers() {
 		}(c.Chat().ID, text)
 		return nil
 	})
+}
+
+func (b *Bot) handleQuickRenew(c tele.Context, spec, toast string) error {
+	if !b.isAdminPrivate(c) {
+		return c.Respond()
+	}
+	user := strings.TrimSpace(c.Data())
+	expStr, err := b.renewUser(user, spec)
+	if err != nil {
+		return c.Respond(&tele.CallbackResponse{Text: "续期失败: " + err.Error()})
+	}
+	_ = c.Respond(&tele.CallbackResponse{Text: toast})
+	return c.Send(fmt.Sprintf("已为 %s 续期（%s），新到期时间：%s", user, spec, expStr))
+}
+
+func (b *Bot) renewUser(name, spec string) (string, error) {
+	u, err := b.store.GetUser(name)
+	if err != nil {
+		return "", err
+	}
+	expAt, err := guard.ParseExpireSpec(spec, u.ExpireAt, time.Now(), b.host.Location())
+	if err != nil {
+		return "", err
+	}
+	u.ExpireAt = expAt
+	if err := b.store.SaveUser(u); err != nil {
+		return "", err
+	}
+	if users, err := b.store.ListUsers(); err == nil {
+		b.engine.Tracker().SyncUsers(users, b.cfg.DefaultSpeedMbps, time.Now().Unix())
+	}
+	if expAt == 0 {
+		return "永久", nil
+	}
+	return time.Unix(expAt, 0).In(b.host.Location()).Format("2006-01-02"), nil
 }
 
 func (b *Bot) setUserSpeed(name string, mbps int) error {

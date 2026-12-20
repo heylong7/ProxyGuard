@@ -89,14 +89,30 @@ func (s *Scheduler) RunMinuteTick(now time.Time) {
 				_ = s.store.SaveUser(u)
 			}
 
-			// Notify when user hits traffic limit or expires.
+			// Notify when user hits traffic limit.
 			if u.Enabled && u.TrafficLimitBytes > 0 && u.UsedBytes >= u.TrafficLimitBytes {
 				s.detector.EmitCustom(u.Name, "user_over_traffic",
 					fmt.Sprintf("用户 %s 本周期流量已达上限（%s / %s），已自动断流停用",
 						u.Name, config.FormatBytes(u.UsedBytes), config.FormatBytes(u.TrafficLimitBytes)), now)
-			} else if u.Enabled && u.ExpireAt > 0 && nowUnix >= u.ExpireAt {
-				s.detector.EmitCustom(u.Name, "user_expired",
-					fmt.Sprintf("用户 %s 账号已到期，已自动断流停用", u.Name), now)
+			}
+
+			// Notify once 3 days before expiry and once on/after expiry (resets automatically after renewal).
+			if u.Enabled && u.ExpireAt > 0 {
+				expDate := time.Unix(u.ExpireAt, 0).In(s.host.Location()).Format("2006-01-02")
+				if nowUnix >= u.ExpireAt {
+					if u.ExpiredNotifiedFor != u.ExpireAt {
+						u.ExpiredNotifiedFor = u.ExpireAt
+						_ = s.store.SaveUser(u)
+						s.detector.EmitCustom(u.Name, "user_expired",
+							fmt.Sprintf("用户 %s 账号已于 %s 到期，已自动断流停用", u.Name, expDate), now)
+					}
+				} else if rem := u.ExpireAt - nowUnix; rem <= 3*86400 && u.ExpireWarnedFor != u.ExpireAt {
+					daysLeft := int((rem + 86399) / 86400)
+					u.ExpireWarnedFor = u.ExpireAt
+					_ = s.store.SaveUser(u)
+					s.detector.EmitCustom(u.Name, "user_expiring",
+						fmt.Sprintf("用户 %s 将于 %s 到期（剩余约 %d 天）", u.Name, expDate, daysLeft), now)
+				}
 			}
 		}
 		tr.SyncUsers(users, s.cfg.DefaultSpeedMbps, nowUnix)

@@ -130,3 +130,46 @@ func TestDetectorHeuristicsWhitelistAndCooldown(t *testing.T) {
 		t.Fatalf("expected whitelisted domain to produce 0 alerts, got %+v", alerts3)
 	}
 }
+
+func TestSchedulerExpiryRemindersOncePerCycle(t *testing.T) {
+	cfg := config.Default()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	expAt := now.Add(2 * 24 * time.Hour).Unix()
+	if err := st.CreateUser(&store.User{
+		Name:     "alice",
+		UUID:     "u1",
+		SSKey:    "k1",
+		Enabled:  true,
+		ExpireAt: expAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	det := NewDetector(cfg, st, func(a store.Alert) {
+		got = append(got, a.AlertType)
+	})
+	eng := core.NewEngine(core.NewTracker(0))
+	host := NewHostGuard(cfg, st)
+	sched := NewScheduler(cfg, st, eng, host, det)
+
+	// 2 days before expiry: notifies user_expiring once, not twice.
+	sched.RunMinuteTick(now)
+	sched.RunMinuteTick(now.Add(time.Hour))
+	if len(got) != 1 || got[0] != "user_expiring" {
+		t.Fatalf("expected single user_expiring, got %v", got)
+	}
+
+	// On expiry: notifies user_expired once, not twice.
+	sched.RunMinuteTick(time.Unix(expAt, 0))
+	sched.RunMinuteTick(time.Unix(expAt, 0).Add(time.Hour))
+	if len(got) != 2 || got[1] != "user_expired" {
+		t.Fatalf("expected single user_expired, got %v", got)
+	}
+}
