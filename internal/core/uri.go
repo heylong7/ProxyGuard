@@ -103,13 +103,12 @@ func BuildShareLinks(cfg *config.Config, u store.User) []ShareLink {
 // BuildSubURL returns the read-only subscription URL for Sub-Store or clients,
 // or an empty string when subscription serving is disabled.
 func BuildSubURL(cfg *config.Config, u store.User) string {
-	base := strings.TrimRight(strings.TrimSpace(cfg.Subscription.BaseURL), "/")
-	if base != "" {
-		return base + "/sub/" + u.UUID
-	}
 	listen := strings.TrimSpace(cfg.Subscription.Listen)
 	if listen == "" {
 		return ""
+	}
+	if base := strings.TrimRight(strings.TrimSpace(cfg.Subscription.BaseURL), "/"); base != "" {
+		return base + "/sub/" + u.UUID
 	}
 	_, port, err := net.SplitHostPort(listen)
 	if err != nil || port == "" {

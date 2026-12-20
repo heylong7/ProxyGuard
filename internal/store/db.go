@@ -14,7 +14,7 @@ import (
 type User struct {
 	ID                uint      `gorm:"primaryKey" json:"id"`
 	Name              string    `gorm:"uniqueIndex;not null" json:"name"`
-	UUID              string    `gorm:"index;not null" json:"uuid"`
+	UUID              string    `gorm:"uniqueIndex;not null" json:"uuid"`
 	SSKey             string    `gorm:"not null" json:"ss_key"`
 	Enabled           bool      `gorm:"not null;default:true" json:"enabled"`
 	TrafficLimitBytes int64     `gorm:"not null;default:0" json:"traffic_limit_bytes"`

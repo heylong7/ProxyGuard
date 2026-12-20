@@ -298,7 +298,10 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	links := core.BuildShareLinks(s.cfg, *u)
-	subURL := core.BuildSubURL(s.cfg, *u)
+	subURL := ""
+	if s.subSrv != nil && s.subSrv.Running() {
+		subURL = core.BuildSubURL(s.cfg, *u)
+	}
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, UserDetailResponse{
@@ -368,7 +371,10 @@ func (s *Server) handleAddUser(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	links := core.BuildShareLinks(s.cfg, *u)
-	subURL := core.BuildSubURL(s.cfg, *u)
+	subURL := ""
+	if s.subSrv != nil && s.subSrv.Running() {
+		subURL = core.BuildSubURL(s.cfg, *u)
+	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusCreated, AddUserResponse{
 		User:   UserView{User: *u, Status: u.StatusText(time.Now().Unix())},

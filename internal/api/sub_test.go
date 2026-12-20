@@ -85,4 +85,11 @@ func TestSubEndpointHeadersAndBase64(t *testing.T) {
 	if got := core.BuildSubURL(cfg, *limited); got != "http://1.2.3.4:2096/sub/"+limited.UUID {
 		t.Fatalf("unexpected sub url: %q", got)
 	}
+
+	// Disabled listener must not emit SubURL even if base_url is still set.
+	cfg.Subscription.Listen = ""
+	cfg.Subscription.BaseURL = "https://sub.example.com"
+	if got := core.BuildSubURL(cfg, *limited); got != "" {
+		t.Fatalf("expected empty sub url when listen is disabled, got %q", got)
+	}
 }

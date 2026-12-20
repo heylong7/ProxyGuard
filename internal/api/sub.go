@@ -82,6 +82,12 @@ func (s *SubServer) Reload(cfg *config.Config) error {
 	return nil
 }
 
+func (s *SubServer) Running() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.srv != nil
+}
+
 func (s *SubServer) Close() {
 	s.mu.Lock()
 	srv := s.srv

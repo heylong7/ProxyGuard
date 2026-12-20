@@ -404,8 +404,8 @@ func menuTelegramLLM(client *api.Client) error {
 	err = huh.NewForm(huh.NewGroup(
 		huh.NewInput().Title("Telegram Bot Token（留空关闭 Bot）").Value(&cur.Telegram.BotToken),
 		huh.NewInput().Title("Telegram 管理员 ID（多个用逗号分隔，如 123456789）").Value(&adminIDsStr),
-		huh.NewInput().Title("LLM Base URL（留空关闭 AI 查案，如 https://api.openai.com/v1）").Value(&cur.LLM.BaseURL),
-		huh.NewInput().Title("LLM API Key").Value(&cur.LLM.APIKey),
+		huh.NewInput().Title("LLM Base URL（留空默认 OpenAI 官方，如 https://api.openai.com/v1）").Value(&cur.LLM.BaseURL),
+		huh.NewInput().Title("LLM API Key（留空关闭 AI 查案）").Value(&cur.LLM.APIKey),
 		huh.NewInput().Title("LLM 模型名（如 gpt-4o-mini）").Value(&cur.LLM.Model),
 	)).Run()
 	if err != nil {
