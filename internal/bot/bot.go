@@ -57,6 +57,18 @@ func Start(cfg *config.Config, st *store.Store, eng *core.Engine, host *guard.Ho
 		admins:     admins,
 	}
 	b.registerHandlers()
+	if err := tb.SetCommands([]tele.Command{
+		{Text: "status", Description: "查看机器负载与本月总流量"},
+		{Text: "users", Description: "查看所有用户状态与用量"},
+		{Text: "renew", Description: "续期用户，如 /renew alice +30d"},
+		{Text: "limit", Description: "调整单用户限速，如 /limit alice 50"},
+		{Text: "ban", Description: "禁用用户并立即断流"},
+		{Text: "unban", Description: "恢复启用用户"},
+		{Text: "backup", Description: "立即生成并发送加密备份"},
+		{Text: "clear", Description: "清空 AI 查案对话上下文"},
+	}); err != nil {
+		log.Printf("telegram set commands failed: %v", err)
+	}
 	go tb.Start()
 	return b, nil
 }
