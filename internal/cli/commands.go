@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -77,7 +78,10 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := getClient()
 			if len(args) == 0 {
-				return menuAddUser(client)
+				if err := menuAddUser(client); err != nil && !errors.Is(err, huh.ErrUserAborted) {
+					return err
+				}
+				return nil
 			}
 			limitBytes, err := config.ParseBytes(addTraffic)
 			if err != nil {
@@ -122,14 +126,23 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 			} else {
 				var err error
 				name, err = pickUser(client, "选择要修改的用户")
-				if err != nil || name == "" {
+				if err != nil {
+					if errors.Is(err, huh.ErrUserAborted) {
+						return nil
+					}
 					return err
+				}
+				if name == "" {
+					return nil
 				}
 			}
 			anyFlag := cmd.Flags().Changed("traffic") || cmd.Flags().Changed("speed") ||
 				cmd.Flags().Changed("expire") || setEnable || setDisable || setResetTraffic
 			if !anyFlag {
-				return menuEditUser(client, name)
+				if err := menuEditUser(client, name); err != nil && !errors.Is(err, huh.ErrUserAborted) {
+					return err
+				}
+				return nil
 			}
 			var req api.UpdateUserRequest
 			if cmd.Flags().Changed("traffic") {
@@ -183,12 +196,24 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 			if interactive {
 				var err error
 				name, err = pickUser(client, "选择要删除的用户")
-				if err != nil || name == "" {
+				if err != nil {
+					if errors.Is(err, huh.ErrUserAborted) {
+						return nil
+					}
 					return err
 				}
+				if name == "" {
+					return nil
+				}
 				var ok bool
-				if err := huh.NewConfirm().Title(fmt.Sprintf("确认删除用户 %s？", name)).Value(&ok).Run(); err != nil || !ok {
+				if err := huh.NewConfirm().Title(fmt.Sprintf("确认删除用户 %s？", name)).Value(&ok).Run(); err != nil {
+					if errors.Is(err, huh.ErrUserAborted) {
+						return nil
+					}
 					return err
+				}
+				if !ok {
+					return nil
 				}
 			} else {
 				name = args[0]
@@ -215,8 +240,14 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 			} else {
 				var err error
 				name, err = pickUser(client, "选择要查看链接的用户")
-				if err != nil || name == "" {
+				if err != nil {
+					if errors.Is(err, huh.ErrUserAborted) {
+						return nil
+					}
 					return err
+				}
+				if name == "" {
+					return nil
 				}
 			}
 			d, err := client.GetUser(name)

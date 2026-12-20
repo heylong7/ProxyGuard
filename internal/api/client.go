@@ -127,6 +127,16 @@ func (c *Client) UpdateProtocols(p config.ProtocolsConfig) (*config.ProtocolsCon
 	return &out, c.do(http.MethodPost, "/protocols", p, &out)
 }
 
+func (c *Client) GetSettings() (*SettingsPayload, error) {
+	var out SettingsPayload
+	return &out, c.do(http.MethodGet, "/settings", nil, &out)
+}
+
+func (c *Client) UpdateSettings(s SettingsPayload) (*SettingsPayload, error) {
+	var out SettingsPayload
+	return &out, c.do(http.MethodPost, "/settings", s, &out)
+}
+
 func (c *Client) Backup(outPath string) (string, error) {
 	var out BackupResponse
 	if err := c.do(http.MethodPost, "/backup", BackupRequest{OutPath: outPath}, &out); err != nil {

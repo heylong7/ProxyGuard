@@ -88,17 +88,24 @@ type BackupResponse struct {
 	Path string `json:"path"`
 }
 
+type SettingsPayload struct {
+	Telegram     config.TelegramConfig     `json:"telegram"`
+	LLM          config.LLMConfig          `json:"llm"`
+	Subscription config.SubscriptionConfig `json:"subscription"`
+}
+
 type Server struct {
-	mu         sync.Mutex
-	cfgPath    string
-	cfg        *config.Config
-	store      *store.Store
-	engine     *core.Engine
-	host       *guard.HostGuard
-	backupFunc func(outPath string) (string, error)
-	subSrv     *SubServer
-	srv        *http.Server
-	ln         net.Listener
+	mu               sync.Mutex
+	cfgPath          string
+	cfg              *config.Config
+	store            *store.Store
+	engine           *core.Engine
+	host             *guard.HostGuard
+	backupFunc       func(outPath string) (string, error)
+	onSettingsChange func(*config.Config) error
+	subSrv           *SubServer
+	srv              *http.Server
+	ln               net.Listener
 }
 
 func NewServer(cfgPath string, cfg *config.Config, st *store.Store, eng *core.Engine, host *guard.HostGuard, backupFn func(outPath string) (string, error)) *Server {
@@ -123,9 +130,17 @@ func NewServer(cfgPath string, cfg *config.Config, st *store.Store, eng *core.En
 	mux.HandleFunc("DELETE /blocked", s.handleDelBlocked)
 	mux.HandleFunc("GET /protocols", s.handleGetProtocols)
 	mux.HandleFunc("POST /protocols", s.handleUpdateProtocols)
+	mux.HandleFunc("GET /settings", s.handleGetSettings)
+	mux.HandleFunc("POST /settings", s.handleUpdateSettings)
 	mux.HandleFunc("POST /backup", s.handleBackup)
 	s.srv = &http.Server{Handler: mux}
 	return s
+}
+
+func (s *Server) SetOnSettingsChange(fn func(*config.Config) error) {
+	s.mu.Lock()
+	s.onSettingsChange = fn
+	s.mu.Unlock()
 }
 
 func (s *Server) Start() error {
@@ -591,6 +606,85 @@ func (s *Server) handleUpdateProtocols(w http.ResponseWriter, r *http.Request) {
 	}
 	s.subSrv.UpdateConfig(&nextCfg)
 	writeJSON(w, http.StatusOK, nextCfg.Protocols)
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	resp := SettingsPayload{
+		Telegram:     s.cfg.Telegram,
+		LLM:          s.cfg.LLM,
+		Subscription: s.cfg.Subscription,
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var req SettingsPayload
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.Telegram.BotToken = strings.TrimSpace(req.Telegram.BotToken)
+	req.LLM.BaseURL = strings.TrimSpace(req.LLM.BaseURL)
+	req.LLM.APIKey = strings.TrimSpace(req.LLM.APIKey)
+	req.LLM.Model = strings.TrimSpace(req.LLM.Model)
+	req.Subscription.Listen = strings.TrimSpace(req.Subscription.Listen)
+	req.Subscription.BaseURL = strings.TrimSpace(req.Subscription.BaseURL)
+
+	s.mu.Lock()
+	prevCfg := *s.cfg
+	nextCfg := prevCfg
+	nextCfg.Telegram = req.Telegram
+	nextCfg.LLM = req.LLM
+	nextCfg.Subscription = req.Subscription
+	if err := config.Save(s.cfgPath, &nextCfg); err != nil {
+		s.mu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	*s.cfg = nextCfg
+	cb := s.onSettingsChange
+	s.mu.Unlock()
+
+	if err := s.subSrv.Reload(&nextCfg); err != nil {
+		s.mu.Lock()
+		*s.cfg = prevCfg
+		_ = config.Save(s.cfgPath, s.cfg)
+		s.mu.Unlock()
+		_ = s.subSrv.Reload(&prevCfg)
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if cb != nil && (!equalTelegram(prevCfg.Telegram, nextCfg.Telegram) || prevCfg.LLM != nextCfg.LLM) {
+		if err := cb(&nextCfg); err != nil {
+			s.mu.Lock()
+			*s.cfg = prevCfg
+			_ = config.Save(s.cfgPath, s.cfg)
+			s.mu.Unlock()
+			_ = s.subSrv.Reload(&prevCfg)
+			_ = cb(&prevCfg)
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, SettingsPayload{
+		Telegram:     nextCfg.Telegram,
+		LLM:          nextCfg.LLM,
+		Subscription: nextCfg.Subscription,
+	})
+}
+
+func equalTelegram(a, b config.TelegramConfig) bool {
+	if a.BotToken != b.BotToken || len(a.AdminIDs) != len(b.AdminIDs) {
+		return false
+	}
+	for i := range a.AdminIDs {
+		if a.AdminIDs[i] != b.AdminIDs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {

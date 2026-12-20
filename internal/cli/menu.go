@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,6 +19,8 @@ import (
 	"github.com/mdp/qrterminal/v3"
 )
 
+const backOption = "__back__"
+
 func runMainMenu(cfgPath string, client *api.Client) error {
 	for {
 		var action string
@@ -29,7 +32,8 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 				huh.NewOption("3. 新增拼车用户", "add"),
 				huh.NewOption("4. 协议开关与新增协议（自动同步全员）", "protocols"),
 				huh.NewOption("5. 域名黑名单管理（如 ping0.cc / ipqualityscore.com）", "block"),
-				huh.NewOption("6. 立即生成加密备份", "backup"),
+				huh.NewOption("6. Telegram 与 LLM 配置", "tg_llm"),
+				huh.NewOption("7. Sub-Store 订阅接口配置", "sub"),
 				huh.NewOption("0. 退出", "exit"),
 			).
 			Value(&action).
@@ -50,15 +54,12 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 			runErr = menuProtocols(client)
 		case "block":
 			runErr = menuBlockedDomains(client)
-		case "backup":
-			p, err := client.Backup("")
-			if err != nil {
-				runErr = err
-			} else {
-				fmt.Printf("备份已生成: %s\n", p)
-			}
+		case "tg_llm":
+			runErr = menuTelegramLLM(client)
+		case "sub":
+			runErr = menuSubscription(client)
 		}
-		if runErr != nil {
+		if runErr != nil && !errors.Is(runErr, huh.ErrUserAborted) {
 			fmt.Printf("操作失败: %v\n", runErr)
 		}
 		fmt.Println()
@@ -112,81 +113,98 @@ func menuAddUser(client *api.Client) error {
 }
 
 func menuManageUser(client *api.Client) error {
-	name, err := pickUser(client, "选择要管理的用户")
-	if err != nil || name == "" {
-		return err
-	}
-
-	var op string
-	err = huh.NewSelect[string]().
-		Title(fmt.Sprintf("管理用户: %s", name)).
-		Options(
-			huh.NewOption("查看详情与近期访问域名", "detail"),
-			huh.NewOption("查看分享链接", "url"),
-			huh.NewOption("显示分享二维码", "qr"),
-			huh.NewOption("修改限速 / 流量上限 / 有效期（即时生效）", "edit"),
-			huh.NewOption("清零本周期已用流量", "reset"),
-			huh.NewOption("禁用该用户（立即断流）", "disable"),
-			huh.NewOption("恢复启用该用户", "enable"),
-			huh.NewOption("删除该用户", "delete"),
-		).
-		Value(&op).
-		Run()
-	if err != nil {
-		return err
-	}
-
-	switch op {
-	case "detail":
-		return printStatus(client, name)
-	case "url":
-		d, err := client.GetUser(name)
+	for {
+		name, err := pickUser(client, "选择要管理的用户")
 		if err != nil {
+			if errors.Is(err, huh.ErrUserAborted) {
+				return nil
+			}
 			return err
 		}
-		printShareLinks(d.Links, d.SubURL, false)
-	case "qr":
-		d, err := client.GetUser(name)
-		if err != nil {
-			return err
-		}
-		printShareLinks(d.Links, d.SubURL, true)
-	case "edit":
-		return menuEditUser(client, name)
-	case "reset":
-		_, err = client.UpdateUser(name, api.UpdateUserRequest{ResetTraffic: true})
-		if err == nil {
-			fmt.Printf("已清零 %s 本周期流量\n", name)
-		}
-		return err
-	case "disable":
-		f := false
-		_, err = client.UpdateUser(name, api.UpdateUserRequest{Enabled: &f})
-		if err == nil {
-			fmt.Printf("已禁用 %s 并断开连接\n", name)
-		}
-		return err
-	case "enable":
-		tr := true
-		_, err = client.UpdateUser(name, api.UpdateUserRequest{Enabled: &tr})
-		if err == nil {
-			fmt.Printf("已启用 %s\n", name)
-		}
-		return err
-	case "delete":
-		var confirm bool
-		if err := huh.NewConfirm().Title(fmt.Sprintf("确认永久删除用户 %s？", name)).Value(&confirm).Run(); err != nil {
-			return err
-		}
-		if !confirm {
+		if name == "" {
 			return nil
 		}
-		if err := client.DeleteUser(name); err != nil {
+
+		var op string
+		err = huh.NewSelect[string]().
+			Title(fmt.Sprintf("管理用户: %s", name)).
+			Options(
+				huh.NewOption("查看详情与近期访问域名", "detail"),
+				huh.NewOption("查看分享链接", "url"),
+				huh.NewOption("显示分享二维码", "qr"),
+				huh.NewOption("修改限速 / 流量上限 / 有效期（即时生效）", "edit"),
+				huh.NewOption("清零本周期已用流量", "reset"),
+				huh.NewOption("禁用该用户（立即断流）", "disable"),
+				huh.NewOption("恢复启用该用户", "enable"),
+				huh.NewOption("删除该用户", "delete"),
+				huh.NewOption("← 返回上一页", backOption),
+			).
+			Value(&op).
+			Run()
+		if err != nil {
+			if errors.Is(err, huh.ErrUserAborted) {
+				continue
+			}
 			return err
 		}
-		fmt.Printf("已删除用户 %s\n", name)
+		if op == backOption {
+			continue
+		}
+
+		switch op {
+		case "detail":
+			return printStatus(client, name)
+		case "url":
+			d, err := client.GetUser(name)
+			if err != nil {
+				return err
+			}
+			printShareLinks(d.Links, d.SubURL, false)
+			return nil
+		case "qr":
+			d, err := client.GetUser(name)
+			if err != nil {
+				return err
+			}
+			printShareLinks(d.Links, d.SubURL, true)
+			return nil
+		case "edit":
+			return menuEditUser(client, name)
+		case "reset":
+			_, err = client.UpdateUser(name, api.UpdateUserRequest{ResetTraffic: true})
+			if err == nil {
+				fmt.Printf("已清零 %s 本周期流量\n", name)
+			}
+			return err
+		case "disable":
+			f := false
+			_, err = client.UpdateUser(name, api.UpdateUserRequest{Enabled: &f})
+			if err == nil {
+				fmt.Printf("已禁用 %s 并断开连接\n", name)
+			}
+			return err
+		case "enable":
+			tr := true
+			_, err = client.UpdateUser(name, api.UpdateUserRequest{Enabled: &tr})
+			if err == nil {
+				fmt.Printf("已启用 %s\n", name)
+			}
+			return err
+		case "delete":
+			var confirm bool
+			if err := huh.NewConfirm().Title(fmt.Sprintf("确认永久删除用户 %s？", name)).Value(&confirm).Run(); err != nil {
+				return err
+			}
+			if !confirm {
+				return nil
+			}
+			if err := client.DeleteUser(name); err != nil {
+				return err
+			}
+			fmt.Printf("已删除用户 %s\n", name)
+			return nil
+		}
 	}
-	return nil
 }
 
 func menuEditUser(client *api.Client, name string) error {
@@ -227,6 +245,13 @@ func menuEditUser(client *api.Client, name string) error {
 	return nil
 }
 
+func formatProtocolOption(name string, enabled bool, port uint16) string {
+	if enabled {
+		return fmt.Sprintf("%s（当前: true，端口 %d）", name, port)
+	}
+	return fmt.Sprintf("%s（当前: false）", name)
+}
+
 func menuProtocols(client *api.Client) error {
 	p, err := client.GetProtocols()
 	if err != nil {
@@ -236,14 +261,15 @@ func menuProtocols(client *api.Client) error {
 	err = huh.NewSelect[string]().
 		Title("选择要配置的协议（启用后自动同步所有现有用户）").
 		Options(
-			huh.NewOption(fmt.Sprintf("VLESS-Reality（当前: %v，端口 %d）", p.VLESS.Enabled, p.VLESS.ListenPort), "vless"),
-			huh.NewOption(fmt.Sprintf("Hysteria2（当前: %v，端口 %d）", p.Hysteria2.Enabled, p.Hysteria2.ListenPort), "hy2"),
-			huh.NewOption(fmt.Sprintf("Shadowsocks-2022（当前: %v，端口 %d）", p.Shadowsocks.Enabled, p.Shadowsocks.ListenPort), "ss"),
-			huh.NewOption(fmt.Sprintf("Trojan（当前: %v，端口 %d）", p.Trojan.Enabled, p.Trojan.ListenPort), "trojan"),
+			huh.NewOption(formatProtocolOption("VLESS-Reality", p.VLESS.Enabled, p.VLESS.ListenPort), "vless"),
+			huh.NewOption(formatProtocolOption("Hysteria2", p.Hysteria2.Enabled, p.Hysteria2.ListenPort), "hy2"),
+			huh.NewOption(formatProtocolOption("Shadowsocks-2022", p.Shadowsocks.Enabled, p.Shadowsocks.ListenPort), "ss"),
+			huh.NewOption(formatProtocolOption("Trojan", p.Trojan.Enabled, p.Trojan.ListenPort), "trojan"),
+			huh.NewOption("← 返回上一页", backOption),
 		).
 		Value(&target).
 		Run()
-	if err != nil {
+	if err != nil || target == backOption {
 		return err
 	}
 
@@ -323,10 +349,10 @@ func menuBlockedDomains(client *api.Client) error {
 		Options(
 			huh.NewOption("添加黑名单域名", "add"),
 			huh.NewOption("移除黑名单域名", "del"),
-			huh.NewOption("返回", "back"),
+			huh.NewOption("← 返回上一页", backOption),
 		).
 		Value(&op).
-		Run(); err != nil || op == "back" {
+		Run(); err != nil || op == backOption {
 		return nil
 	}
 
@@ -346,12 +372,13 @@ func menuBlockedDomains(client *api.Client) error {
 			fmt.Println("当前没有黑名单域名。")
 			return nil
 		}
-		opts := make([]huh.Option[string], 0, len(list))
+		opts := make([]huh.Option[string], 0, len(list)+1)
 		for _, d := range list {
 			opts = append(opts, huh.NewOption(d, d))
 		}
+		opts = append(opts, huh.NewOption("← 返回上一页", backOption))
 		var dom string
-		if err := huh.NewSelect[string]().Title("选择要移除的域名").Options(opts...).Value(&dom).Run(); err != nil {
+		if err := huh.NewSelect[string]().Title("选择要移除的域名").Options(opts...).Value(&dom).Run(); err != nil || dom == backOption {
 			return err
 		}
 		_, err := client.DelBlocked(dom)
@@ -359,6 +386,77 @@ func menuBlockedDomains(client *api.Client) error {
 			fmt.Printf("已移除 %s\n", dom)
 		}
 		return err
+	}
+	return nil
+}
+
+func menuTelegramLLM(client *api.Client) error {
+	cur, err := client.GetSettings()
+	if err != nil {
+		return err
+	}
+	idParts := make([]string, 0, len(cur.Telegram.AdminIDs))
+	for _, id := range cur.Telegram.AdminIDs {
+		idParts = append(idParts, strconv.FormatInt(id, 10))
+	}
+	adminIDsStr := strings.Join(idParts, ", ")
+
+	err = huh.NewForm(huh.NewGroup(
+		huh.NewInput().Title("Telegram Bot Token（留空关闭 Bot）").Value(&cur.Telegram.BotToken),
+		huh.NewInput().Title("Telegram 管理员 ID（多个用逗号分隔，如 123456789）").Value(&adminIDsStr),
+		huh.NewInput().Title("LLM Base URL（留空关闭 AI 查案，如 https://api.openai.com/v1）").Value(&cur.LLM.BaseURL),
+		huh.NewInput().Title("LLM API Key").Value(&cur.LLM.APIKey),
+		huh.NewInput().Title("LLM 模型名（如 gpt-4o-mini）").Value(&cur.LLM.Model),
+	)).Run()
+	if err != nil {
+		return err
+	}
+
+	var ids []int64
+	for _, raw := range strings.Split(adminIDsStr, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return fmt.Errorf("管理员 ID 格式错误: %q", raw)
+		}
+		ids = append(ids, v)
+	}
+	cur.Telegram.AdminIDs = ids
+
+	if _, err := client.UpdateSettings(*cur); err != nil {
+		return err
+	}
+	fmt.Println("Telegram 与 LLM 配置已保存并实时生效。")
+	return nil
+}
+
+func menuSubscription(client *api.Client) error {
+	cur, err := client.GetSettings()
+	if err != nil {
+		return err
+	}
+	err = huh.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("订阅接口监听地址（留空关闭；跨机 Sub-Store 填如 :2096，本机反代填 127.0.0.1:2096）").
+			Value(&cur.Subscription.Listen),
+		huh.NewInput().
+			Title("对外访问前缀 Base URL（可选，配了反代域名填如 https://sub.example.com，留空按公网 IP+端口拼接）").
+			Value(&cur.Subscription.BaseURL),
+	)).Run()
+	if err != nil {
+		return err
+	}
+	updated, err := client.UpdateSettings(*cur)
+	if err != nil {
+		return err
+	}
+	if updated.Subscription.Listen == "" {
+		fmt.Println("Sub-Store 订阅接口已关闭。")
+	} else {
+		fmt.Printf("Sub-Store 订阅接口已生效（监听: %s）。可使用 pg url <用户> 查看订阅地址。\n", updated.Subscription.Listen)
 	}
 	return nil
 }
@@ -466,15 +564,19 @@ func pickUser(client *api.Client, title string) (string, error) {
 		fmt.Println("当前还没有用户，请先使用 pg add 添加。")
 		return "", nil
 	}
-	opts := make([]huh.Option[string], 0, len(users))
+	opts := make([]huh.Option[string], 0, len(users)+1)
 	for _, u := range users {
 		label := fmt.Sprintf("%s  [%s | %s / %s | %d Mbps]",
 			u.Name, u.Status, config.FormatBytes(u.UsedBytes), formatLimit(u.TrafficLimitBytes), u.SpeedLimitMbps)
 		opts = append(opts, huh.NewOption(label, u.Name))
 	}
+	opts = append(opts, huh.NewOption("← 返回上一页", backOption))
 	var chosen string
 	if err := huh.NewSelect[string]().Title(title).Options(opts...).Value(&chosen).Run(); err != nil {
 		return "", err
+	}
+	if chosen == backOption {
+		return "", nil
 	}
 	return chosen, nil
 }

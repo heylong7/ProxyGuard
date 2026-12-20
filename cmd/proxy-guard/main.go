@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"proxy-guard/internal/api"
@@ -40,22 +41,50 @@ func runServe(cfgPath string) error {
 	tracker := core.NewTracker(cfg.DefaultSpeedMbps)
 	eng := core.NewEngine(tracker)
 	hostGuard := guard.NewHostGuard(cfg, st)
-	investigator := llm.NewInvestigator(cfg.LLM, st, tracker, hostGuard)
-
 	backupFn := func(outPath string) (string, error) {
 		return backup.Create(cfgPath, cfg, st, outPath)
 	}
 
-	tgBot, err := bot.Start(cfg, st, eng, hostGuard, investigator, backupFn)
-	if err != nil {
+	var botMu sync.RWMutex
+	var tgBot *bot.Bot
+	reloadBot := func(c *config.Config) error {
+		botMu.Lock()
+		oldBot := tgBot
+		tgBot = nil
+		botMu.Unlock()
+		if oldBot != nil {
+			oldBot.Stop()
+		}
+		inv := llm.NewInvestigator(c.LLM, st, tracker, hostGuard)
+		nextBot, err := bot.Start(c, st, eng, hostGuard, inv, backupFn)
+		if err != nil {
+			return err
+		}
+		botMu.Lock()
+		tgBot = nextBot
+		botMu.Unlock()
+		return nil
+	}
+	if err := reloadBot(cfg); err != nil {
 		log.Printf("Telegram Bot 启动失败（不影响代理主服务）: %v", err)
 	}
-	defer tgBot.Stop()
+	defer func() {
+		botMu.Lock()
+		oldBot := tgBot
+		tgBot = nil
+		botMu.Unlock()
+		if oldBot != nil {
+			oldBot.Stop()
+		}
+	}()
 
 	detector := guard.NewDetector(cfg, st, func(a store.Alert) {
 		log.Printf("[ALERT][%s][%s] %s", a.AlertType, a.User, a.Summary)
-		if tgBot != nil {
-			tgBot.NotifyAlert(a)
+		botMu.RLock()
+		b := tgBot
+		botMu.RUnlock()
+		if b != nil {
+			b.NotifyAlert(a)
 		}
 	})
 	tracker.SetOnBlocked(detector.HandleBlocked)
@@ -80,6 +109,7 @@ func runServe(cfgPath string) error {
 	defer sched.Stop()
 
 	srv := api.NewServer(cfgPath, cfg, st, eng, hostGuard, backupFn)
+	srv.SetOnSettingsChange(reloadBot)
 	if err := srv.Start(); err != nil {
 		return err
 	}
