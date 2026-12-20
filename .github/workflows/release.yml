@@ -71,26 +71,38 @@ jobs:
             dist/proxy-guard-linux-arm64
             dist/checksums.txt
 
-      - name: Extract annotated tag notes
-        id: notes
-        if: env.RELEASE_TAG != ''
-        run: |
-          git tag -l --format='%(contents)' "${RELEASE_TAG}" > release_notes.md
-          if [[ -s release_notes.md ]]; then
-            echo "has_notes=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_notes=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Publish GitHub Release
         if: env.RELEASE_TAG != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-          body_path: ${{ steps.notes.outputs.has_notes == 'true' && 'release_notes.md' || '' }}
-          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
-          files: |
-            dist/proxy-guard-linux-amd64
-            dist/proxy-guard-linux-arm64
-            dist/checksums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          git for-each-ref --format='%(contents)' "refs/tags/${RELEASE_TAG}" > release_notes.md
+
+          FLAGS=(--title "${RELEASE_TAG}")
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          if [[ -s release_notes.md ]]; then
+            FLAGS+=(--notes-file release_notes.md)
+          else
+            FLAGS+=(--generate-notes)
+          fi
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            if [[ -s release_notes.md ]]; then
+              gh release edit "${RELEASE_TAG}" --notes-file release_notes.md
+            fi
+            gh release upload "${RELEASE_TAG}" \
+              dist/proxy-guard-linux-amd64 \
+              dist/proxy-guard-linux-arm64 \
+              dist/checksums.txt \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              dist/proxy-guard-linux-amd64 \
+              dist/proxy-guard-linux-arm64 \
+              dist/checksums.txt \
+              "${FLAGS[@]}"
+          fi
