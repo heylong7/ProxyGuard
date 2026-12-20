@@ -72,6 +72,7 @@ type UpdateUserRequest struct {
 	TrafficLimitBytes *int64  `json:"traffic_limit_bytes,omitempty"`
 	SpeedLimitMbps    *int    `json:"speed_limit_mbps,omitempty"`
 	ExpireSpec        *string `json:"expire_spec,omitempty"`
+	ResetDay          *int    `json:"reset_day,omitempty"`
 	Enabled           *bool   `json:"enabled,omitempty"`
 	ResetTraffic      bool    `json:"reset_traffic,omitempty"`
 }
@@ -344,9 +345,13 @@ func (s *Server) handleAddUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	resetDay := req.ResetDay
-	if resetDay <= 0 {
-		resetDay = s.cfg.Billing.ResetDay
+	if req.ResetDay < 0 || req.ResetDay > 31 {
+		writeErr(w, http.StatusBadRequest, errors.New("reset_day 必须在 0-31 之间（0 表示沿用全局）"))
+		return
+	}
+	effectiveResetDay := req.ResetDay
+	if effectiveResetDay <= 0 {
+		effectiveResetDay = s.cfg.Billing.ResetDay
 	}
 	u := &store.User{
 		Name:              req.Name,
@@ -356,8 +361,8 @@ func (s *Server) handleAddUser(w http.ResponseWriter, r *http.Request) {
 		TrafficLimitBytes: req.TrafficLimitBytes,
 		SpeedLimitMbps:    req.SpeedLimitMbps,
 		ExpireAt:          expAt,
-		ResetDay:          resetDay,
-		LastResetCycle:    guard.BillingCycleKey(time.Now(), resetDay, s.host.Location()),
+		ResetDay:          req.ResetDay,
+		LastResetCycle:    guard.BillingCycleKey(time.Now(), effectiveResetDay, s.host.Location()),
 	}
 	if err := s.store.CreateUser(u); err != nil {
 		writeErr(w, http.StatusConflict, fmt.Errorf("创建用户失败: %w", err))
@@ -410,6 +415,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ResetTraffic {
 		u.UsedBytes = 0
+	}
+	if req.ResetDay != nil {
+		if *req.ResetDay < 0 || *req.ResetDay > 31 {
+			writeErr(w, http.StatusBadRequest, errors.New("reset_day 必须在 0-31 之间（0 表示沿用全局）"))
+			return
+		}
+		u.ResetDay = *req.ResetDay
 	}
 	if req.ExpireSpec != nil {
 		exp, err := guard.ParseExpireSpec(*req.ExpireSpec, u.ExpireAt, time.Now(), s.host.Location())

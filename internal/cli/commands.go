@@ -112,7 +112,7 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 
 	// 5. set
 	var setTraffic, setExpire string
-	var setSpeed int
+	var setSpeed, setResetDay int
 	var setEnable, setDisable, setResetTraffic bool
 	setCmd := &cobra.Command{
 		Use:   "set [user]",
@@ -137,7 +137,7 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 				}
 			}
 			anyFlag := cmd.Flags().Changed("traffic") || cmd.Flags().Changed("speed") ||
-				cmd.Flags().Changed("expire") || setEnable || setDisable || setResetTraffic
+				cmd.Flags().Changed("expire") || cmd.Flags().Changed("reset-day") || setEnable || setDisable || setResetTraffic
 			if !anyFlag {
 				if err := menuEditUser(client, name); err != nil && !errors.Is(err, huh.ErrUserAborted) {
 					return err
@@ -157,6 +157,9 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 			}
 			if cmd.Flags().Changed("expire") {
 				req.ExpireSpec = &setExpire
+			}
+			if cmd.Flags().Changed("reset-day") {
+				req.ResetDay = &setResetDay
 			}
 			if setEnable {
 				t := true
@@ -179,6 +182,7 @@ func NewRootCmd(serveFn ServeFunc) *cobra.Command {
 	setCmd.Flags().StringVar(&setTraffic, "traffic", "", "新月流量上限（如 200G / 0）")
 	setCmd.Flags().IntVar(&setSpeed, "speed", 0, "新限速 Mbps（0 不限）")
 	setCmd.Flags().StringVar(&setExpire, "expire", "", "续期或改到期（+30d / 2027-06-01 / never）")
+	setCmd.Flags().IntVar(&setResetDay, "reset-day", 0, "每月流量重置日（1-31，0 沿用全局）")
 	setCmd.Flags().BoolVar(&setEnable, "enable", false, "启用该用户")
 	setCmd.Flags().BoolVar(&setDisable, "disable", false, "禁用该用户并立即断流")
 	setCmd.Flags().BoolVar(&setResetTraffic, "reset-traffic", false, "清零本周期已用流量")
