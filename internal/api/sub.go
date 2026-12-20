@@ -18,11 +18,12 @@ import (
 // SubServer exposes a minimal read-only HTTP subscription endpoint (GET /sub/{uuid})
 // returning standard Base64 share URIs and Subscription-Userinfo headers for Sub-Store.
 type SubServer struct {
-	mu     sync.RWMutex
-	cfg    config.Config
-	store  *store.Store
-	listen string
-	srv    *http.Server
+	mu      sync.RWMutex
+	cfg     config.Config
+	store   *store.Store
+	tracker *core.Tracker
+	listen  string
+	srv     *http.Server
 }
 
 func NewSubServer(cfg *config.Config, st *store.Store) *SubServer {
@@ -30,6 +31,12 @@ func NewSubServer(cfg *config.Config, st *store.Store) *SubServer {
 		cfg:   *cfg,
 		store: st,
 	}
+}
+
+func (s *SubServer) SetTracker(tr *core.Tracker) {
+	s.mu.Lock()
+	s.tracker = tr
+	s.mu.Unlock()
 }
 
 func (s *SubServer) UpdateConfig(cfg *config.Config) {
@@ -124,7 +131,12 @@ func (s *SubServer) handleSub(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	cfg := s.cfg
+	tr := s.tracker
 	s.mu.RUnlock()
+
+	if tr != nil {
+		u.UsedBytes += tr.PendingTraffic(u.Name)
+	}
 
 	links := core.BuildShareLinks(&cfg, *u)
 	lines := make([]string, 0, len(links))

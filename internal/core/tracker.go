@@ -114,6 +114,24 @@ func (t *Tracker) SetIPLimit(maxIPs int, enforce bool) {
 	t.mu.Unlock()
 }
 
+func (t *Tracker) DefaultSpeedMbps() int {
+	t.mu.Lock()
+	v := t.defaultSpeedMbps
+	t.mu.Unlock()
+	return v
+}
+
+// PendingTraffic returns un-flushed in-memory bytes for a user without draining counters.
+func (t *Tracker) PendingTraffic(name string) int64 {
+	t.mu.Lock()
+	ur, ok := t.users[name]
+	t.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	return ur.readBytes.Load() + ur.writBytes.Load()
+}
+
 func (t *Tracker) now() time.Time {
 	if t.nowFunc != nil {
 		return t.nowFunc()

@@ -173,3 +173,49 @@ func TestSchedulerExpiryRemindersOncePerCycle(t *testing.T) {
 		t.Fatalf("expected single user_expired, got %v", got)
 	}
 }
+
+func TestHostGuardAlertOnlyAt95(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	stopFalse := false
+	cfg := config.Default()
+	cfg.Billing.MonthlyLimitGB = 100
+	cfg.Billing.ResetDay = 1
+	cfg.Billing.StopAt95 = &stopFalse
+
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	hs, err := st.GetHostState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs.CycleKey = BillingCycleKey(now, 1, time.UTC)
+	hs.CycleRxBytes = 96 * 1024 * 1024 * 1024
+	if err := st.SaveHostState(hs); err != nil {
+		t.Fatal(err)
+	}
+
+	hg := NewHostGuard(cfg, st)
+	res1, err := hg.Tick(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res1.Warn95Triggered || res1.Stop95Triggered {
+		t.Fatalf("expected alert-only 95%% warning without stop, got %+v", res1)
+	}
+	hsAfter, _ := st.GetHostState()
+	if hsAfter.Stopped95 {
+		t.Fatal("expected Stopped95 to remain false when stop_at_95=false")
+	}
+	// Second tick should not repeat 95% alert.
+	res2, err := hg.Tick(now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Warn95Triggered {
+		t.Fatal("expected 95%% alert not to repeat in same cycle")
+	}
+}

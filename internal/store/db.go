@@ -63,6 +63,7 @@ type HostState struct {
 	LastNetRx    uint64    `gorm:"not null;default:0" json:"last_net_rx"`
 	LastNetTx    uint64    `gorm:"not null;default:0" json:"last_net_tx"`
 	Warn85Sent   bool      `gorm:"not null;default:false" json:"warn_85_sent"`
+	Warn95Sent   bool      `gorm:"not null;default:false" json:"warn_95_sent"`
 	Stopped95    bool      `gorm:"not null;default:false" json:"stopped_95"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }

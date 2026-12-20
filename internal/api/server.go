@@ -119,6 +119,9 @@ func NewServer(cfgPath string, cfg *config.Config, st *store.Store, eng *core.En
 		backupFunc: backupFn,
 		subSrv:     NewSubServer(cfg, st),
 	}
+	if eng != nil {
+		s.subSrv.SetTracker(eng.Tracker())
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", s.handleStatus)
 	mux.HandleFunc("GET /users", s.handleListUsers)

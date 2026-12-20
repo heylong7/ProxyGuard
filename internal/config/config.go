@@ -43,9 +43,17 @@ type Config struct {
 }
 
 type BillingConfig struct {
-	Mode           string  `yaml:"mode"`             // in_plus_out | out_only | max
-	ResetDay       int     `yaml:"reset_day"`        // 1-31
-	MonthlyLimitGB float64 `yaml:"monthly_limit_gb"` // 0 = 不限制
+	Mode           string  `yaml:"mode"`                 // in_plus_out | out_only | max
+	ResetDay       int     `yaml:"reset_day"`            // 1-31
+	MonthlyLimitGB float64 `yaml:"monthly_limit_gb"`     // 0 = 不限制
+	StopAt95       *bool   `yaml:"stop_at_95,omitempty"` // 默认 true；false 时达 95% 仅提醒不停代理
+}
+
+func (b BillingConfig) ShouldStopAt95() bool {
+	if b.StopAt95 == nil {
+		return true
+	}
+	return *b.StopAt95
 }
 
 type ProtocolsConfig struct {

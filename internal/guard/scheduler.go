@@ -77,7 +77,7 @@ func (s *Scheduler) RunMinuteTick(now time.Time) {
 			u := &users[i]
 			resetDay := u.ResetDay
 			if resetDay <= 0 {
-				resetDay = s.cfg.Billing.ResetDay
+				resetDay = s.host.Billing().ResetDay
 			}
 			cycle := BillingCycleKey(now, resetDay, s.host.Location())
 			if u.LastResetCycle == "" {
@@ -115,7 +115,7 @@ func (s *Scheduler) RunMinuteTick(now time.Time) {
 				}
 			}
 		}
-		tr.SyncUsers(users, s.cfg.DefaultSpeedMbps, nowUnix)
+		tr.SyncUsers(users, tr.DefaultSpeedMbps(), nowUnix)
 	}
 
 	// 3. Evaluate 6 heuristic risk detectors.
@@ -131,6 +131,11 @@ func (s *Scheduler) RunMinuteTick(now time.Time) {
 	if hres.Warn85Triggered {
 		s.detector.EmitCustom("system", "host_traffic_85",
 			fmt.Sprintf("本月机器总流量已达 85%%（%s / %s），请注意控制用量",
+				config.FormatBytes(hres.CycleBytes), config.FormatBytes(hres.LimitBytes)), now)
+	}
+	if hres.Warn95Triggered {
+		s.detector.EmitCustom("system", "host_traffic_95_warn",
+			fmt.Sprintf("本月机器总流量已达 95%%（%s / %s），当前配置为仅提醒不停服（stop_at_95=false）",
 				config.FormatBytes(hres.CycleBytes), config.FormatBytes(hres.LimitBytes)), now)
 	}
 	if hres.Stop95Triggered {

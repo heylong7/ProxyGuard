@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"proxy-guard/internal/config"
@@ -100,9 +101,11 @@ func ParseExpireSpec(spec string, baseUnix int64, now time.Time, loc *time.Locat
 }
 
 type HostGuard struct {
-	cfg   *config.Config
-	store *store.Store
-	loc   *time.Location
+	mu           sync.RWMutex
+	billing      config.BillingConfig
+	wanInterface string
+	store        *store.Store
+	loc          *time.Location
 }
 
 func NewHostGuard(cfg *config.Config, st *store.Store) *HostGuard {
@@ -110,15 +113,34 @@ func NewHostGuard(cfg *config.Config, st *store.Store) *HostGuard {
 	if err != nil {
 		loc = time.Local
 	}
-	return &HostGuard{cfg: cfg, store: st, loc: loc}
+	return &HostGuard{
+		billing:      cfg.Billing,
+		wanInterface: cfg.WANInterface,
+		store:        st,
+		loc:          loc,
+	}
 }
 
 func (h *HostGuard) Location() *time.Location {
 	return h.loc
 }
 
+func (h *HostGuard) Billing() config.BillingConfig {
+	h.mu.RLock()
+	b := h.billing
+	h.mu.RUnlock()
+	return b
+}
+
+func (h *HostGuard) UpdateBilling(b config.BillingConfig) {
+	h.mu.Lock()
+	h.billing = b
+	h.mu.Unlock()
+}
+
 type HostTickResult struct {
 	Warn85Triggered bool
+	Warn95Triggered bool
 	Stop95Triggered bool
 	Recovered       bool
 	CycleBytes      int64
@@ -132,7 +154,8 @@ func (h *HostGuard) Tick(now time.Time) (HostTickResult, error) {
 		return res, err
 	}
 
-	cycleKey := BillingCycleKey(now, h.cfg.Billing.ResetDay, h.loc)
+	billing := h.Billing()
+	cycleKey := BillingCycleKey(now, billing.ResetDay, h.loc)
 	rx, tx, _ := h.readWAN()
 
 	if hs.CycleKey == "" {
@@ -147,6 +170,7 @@ func (h *HostGuard) Tick(now time.Time) (HostTickResult, error) {
 		hs.LastNetRx = rx
 		hs.LastNetTx = tx
 		hs.Warn85Sent = false
+		hs.Warn95Sent = false
 		hs.Stopped95 = false
 		if wasStopped {
 			res.Recovered = true
@@ -167,17 +191,31 @@ func (h *HostGuard) Tick(now time.Time) (HostTickResult, error) {
 		hs.LastNetTx = tx
 	}
 
-	billed := BilledBytes(h.cfg.Billing.Mode, hs.CycleRxBytes, hs.CycleTxBytes)
-	limitBytes := int64(math.Round(h.cfg.Billing.MonthlyLimitGB * 1024 * 1024 * 1024))
+	billed := BilledBytes(billing.Mode, hs.CycleRxBytes, hs.CycleTxBytes)
+	limitBytes := int64(math.Round(billing.MonthlyLimitGB * 1024 * 1024 * 1024))
 	res.CycleBytes = billed
 	res.LimitBytes = limitBytes
 
+	if hs.Stopped95 && (!billing.ShouldStopAt95() || limitBytes == 0 || float64(billed)/float64(limitBytes) < 0.95) {
+		hs.Stopped95 = false
+		res.Recovered = true
+	}
+
 	if limitBytes > 0 {
 		ratio := float64(billed) / float64(limitBytes)
-		if ratio >= 0.95 && !hs.Stopped95 {
-			hs.Stopped95 = true
-			hs.Warn85Sent = true
-			res.Stop95Triggered = true
+		if ratio >= 0.95 {
+			if billing.ShouldStopAt95() {
+				if !hs.Stopped95 {
+					hs.Stopped95 = true
+					hs.Warn85Sent = true
+					hs.Warn95Sent = true
+					res.Stop95Triggered = true
+				}
+			} else if !hs.Warn95Sent {
+				hs.Warn85Sent = true
+				hs.Warn95Sent = true
+				res.Warn95Triggered = true
+			}
 		} else if ratio >= 0.85 && !hs.Warn85Sent {
 			hs.Warn85Sent = true
 			res.Warn85Triggered = true
@@ -189,9 +227,10 @@ func (h *HostGuard) Tick(now time.Time) (HostTickResult, error) {
 }
 
 func (h *HostGuard) Metrics() HostMetrics {
+	billing := h.Billing()
 	m := HostMetrics{
-		WANInterface: h.cfg.WANInterface,
-		LimitBytes:   int64(math.Round(h.cfg.Billing.MonthlyLimitGB * 1024 * 1024 * 1024)),
+		WANInterface: h.wanInterface,
+		LimitBytes:   int64(math.Round(billing.MonthlyLimitGB * 1024 * 1024 * 1024)),
 	}
 	if pcts, err := cpu.Percent(0, false); err == nil && len(pcts) > 0 {
 		m.CPUPercent = math.Round(pcts[0]*10) / 10
@@ -206,7 +245,7 @@ func (h *HostGuard) Metrics() HostMetrics {
 	}
 	if hs, err := h.store.GetHostState(); err == nil {
 		m.CycleKey = hs.CycleKey
-		m.CycleBytes = BilledBytes(h.cfg.Billing.Mode, hs.CycleRxBytes, hs.CycleTxBytes)
+		m.CycleBytes = BilledBytes(billing.Mode, hs.CycleRxBytes, hs.CycleTxBytes)
 		m.Stopped95 = hs.Stopped95
 	}
 	return m
@@ -215,11 +254,11 @@ func (h *HostGuard) Metrics() HostMetrics {
 func (h *HostGuard) readWAN() (rx, tx uint64, iface string) {
 	counters, err := gnet.IOCounters(true)
 	if err != nil || len(counters) == 0 {
-		return 0, 0, h.cfg.WANInterface
+		return 0, 0, h.wanInterface
 	}
-	if h.cfg.WANInterface != "" {
+	if h.wanInterface != "" {
 		for _, c := range counters {
-			if c.Name == h.cfg.WANInterface {
+			if c.Name == h.wanInterface {
 				return c.BytesRecv, c.BytesSent, c.Name
 			}
 		}
