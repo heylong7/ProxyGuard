@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -69,13 +71,25 @@ jobs:
             dist/proxy-guard-linux-arm64
             dist/checksums.txt
 
+      - name: Extract annotated tag notes
+        id: notes
+        if: env.RELEASE_TAG != ''
+        run: |
+          git tag -l --format='%(contents)' "${RELEASE_TAG}" > release_notes.md
+          if [[ -s release_notes.md ]]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
         if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.has_notes == 'true' && 'release_notes.md' || '' }}
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
           files: |
             dist/proxy-guard-linux-amd64
             dist/proxy-guard-linux-arm64
