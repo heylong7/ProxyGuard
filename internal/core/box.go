@@ -30,10 +30,6 @@ import (
 var geoLocationDomains = []string{
 	"location.googleapis.com",
 	"geolocation.googleapis.com",
-	"gs-loc.apple.com",
-	"gs-loc-cn.apple.com",
-	"ls.apple.com",
-	"location.services.mozilla.com",
 }
 
 type Engine struct {

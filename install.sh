@@ -161,7 +161,8 @@ UNIT
 
 systemctl daemon-reload
 if [[ -f "$CONFIG_PATH" ]] && ! grep -qE '^(clash_api|singbox):' "$CONFIG_PATH"; then
-  systemctl enable --now proxy-guard
+  systemctl enable proxy-guard
+  systemctl restart proxy-guard
   ok "ProxyGuard 服务已启动（输入 pg 打开交互菜单）"
 fi
 

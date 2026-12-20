@@ -43,7 +43,7 @@ func (d *Detector) HandleBlocked(ev core.BlockedEvent) {
 	switch ev.RuleTag {
 	case "block-geo":
 		alertType = "geo_leak"
-		summary = fmt.Sprintf("用户 %s 触发定位上报域名 %s（已拦截），请提醒关闭 Google/Meta 定位权限防送中", ev.User, ev.Domain)
+		summary = fmt.Sprintf("用户 %s 触发 Google 定位上报域名 %s（已拦截），请提醒关闭 Google 定位权限防送中", ev.User, ev.Domain)
 	case "block-bt":
 		alertType = "abuse_bt"
 		summary = fmt.Sprintf("用户 %s 触发 BT 流量拦截（目标 %s:%d）", ev.User, ev.Domain, ev.DstPort)
