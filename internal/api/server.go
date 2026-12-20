@@ -90,9 +90,12 @@ type BackupResponse struct {
 }
 
 type SettingsPayload struct {
-	Telegram     config.TelegramConfig     `json:"telegram"`
-	LLM          config.LLMConfig          `json:"llm"`
-	Subscription config.SubscriptionConfig `json:"subscription"`
+	PublicHost       string                    `json:"public_host"`
+	DefaultSpeedMbps int                       `json:"default_speed_mbps"`
+	Billing          config.BillingConfig      `json:"billing"`
+	Telegram         config.TelegramConfig     `json:"telegram"`
+	LLM              config.LLMConfig          `json:"llm"`
+	Subscription     config.SubscriptionConfig `json:"subscription"`
 }
 
 type Server struct {
@@ -632,9 +635,12 @@ func (s *Server) handleUpdateProtocols(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	resp := SettingsPayload{
-		Telegram:     s.cfg.Telegram,
-		LLM:          s.cfg.LLM,
-		Subscription: s.cfg.Subscription,
+		PublicHost:       s.cfg.PublicHost,
+		DefaultSpeedMbps: s.cfg.DefaultSpeedMbps,
+		Billing:          s.cfg.Billing,
+		Telegram:         s.cfg.Telegram,
+		LLM:              s.cfg.LLM,
+		Subscription:     s.cfg.Subscription,
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
@@ -646,6 +652,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	req.PublicHost = strings.TrimSpace(req.PublicHost)
+	req.Billing.Mode = strings.TrimSpace(req.Billing.Mode)
 	req.Telegram.BotToken = strings.TrimSpace(req.Telegram.BotToken)
 	req.LLM.BaseURL = strings.TrimSpace(req.LLM.BaseURL)
 	req.LLM.APIKey = strings.TrimSpace(req.LLM.APIKey)
@@ -653,12 +661,29 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	req.Subscription.Listen = strings.TrimSpace(req.Subscription.Listen)
 	req.Subscription.BaseURL = strings.TrimSpace(req.Subscription.BaseURL)
 
+	if req.DefaultSpeedMbps < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("默认限速必须是非负整数 Mbps"))
+		return
+	}
+	if req.Billing.ResetDay < 1 || req.Billing.ResetDay > 31 {
+		writeErr(w, http.StatusBadRequest, errors.New("每月流量重置日必须在 1-31 之间"))
+		return
+	}
+	if req.Billing.MonthlyLimitGB < 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("机器月流量上限不能为负数"))
+		return
+	}
+
 	s.mu.Lock()
 	prevCfg := *s.cfg
 	nextCfg := prevCfg
+	nextCfg.PublicHost = req.PublicHost
+	nextCfg.DefaultSpeedMbps = req.DefaultSpeedMbps
+	nextCfg.Billing = req.Billing
 	nextCfg.Telegram = req.Telegram
 	nextCfg.LLM = req.LLM
 	nextCfg.Subscription = req.Subscription
+	nextCfg.ApplyDefaults()
 	if err := config.Save(s.cfgPath, &nextCfg); err != nil {
 		s.mu.Unlock()
 		writeErr(w, http.StatusInternalServerError, err)
@@ -689,10 +714,21 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.host != nil {
+		s.host.UpdateBilling(nextCfg.Billing)
+	}
+	if nextCfg.DefaultSpeedMbps != prevCfg.DefaultSpeedMbps && s.engine != nil {
+		if users, err := s.store.ListUsers(); err == nil {
+			s.engine.Tracker().SyncUsers(users, nextCfg.DefaultSpeedMbps, time.Now().Unix())
+		}
+	}
 	writeJSON(w, http.StatusOK, SettingsPayload{
-		Telegram:     nextCfg.Telegram,
-		LLM:          nextCfg.LLM,
-		Subscription: nextCfg.Subscription,
+		PublicHost:       nextCfg.PublicHost,
+		DefaultSpeedMbps: nextCfg.DefaultSpeedMbps,
+		Billing:          nextCfg.Billing,
+		Telegram:         nextCfg.Telegram,
+		LLM:              nextCfg.LLM,
+		Subscription:     nextCfg.Subscription,
 	})
 }
 

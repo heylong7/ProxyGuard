@@ -34,6 +34,7 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 				huh.NewOption("5. 域名黑名单管理（如 ping0.cc / ipqualityscore.com）", "block"),
 				huh.NewOption("6. Telegram 与 LLM 配置", "tg_llm"),
 				huh.NewOption("7. 订阅接口配置", "sub"),
+				huh.NewOption("8. 基础与账期配置（公网地址 / 重置日 / 月上限 / 限速）", "base"),
 				huh.NewOption("0. 退出", "exit"),
 			).
 			Value(&action).
@@ -58,6 +59,8 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 			runErr = menuTelegramLLM(client)
 		case "sub":
 			runErr = menuSubscription(client)
+		case "base":
+			runErr = menuBaseBilling(client)
 		}
 		if runErr != nil && !errors.Is(runErr, huh.ErrUserAborted) {
 			fmt.Printf("操作失败: %v\n", runErr)
@@ -458,6 +461,56 @@ func menuSubscription(client *api.Client) error {
 	} else {
 		fmt.Printf("订阅接口已生效（监听: %s）。可使用 pg url <用户> 查看订阅地址。\n", updated.Subscription.Listen)
 	}
+	return nil
+}
+
+func menuBaseBilling(client *api.Client) error {
+	cur, err := client.GetSettings()
+	if err != nil {
+		return err
+	}
+	resetDayStr := strconv.Itoa(cur.Billing.ResetDay)
+	limitGBStr := fmt.Sprintf("%.0f", cur.Billing.MonthlyLimitGB)
+	defaultSpeedStr := strconv.Itoa(cur.DefaultSpeedMbps)
+	stopAt95 := cur.Billing.ShouldStopAt95()
+
+	err = huh.NewForm(huh.NewGroup(
+		huh.NewInput().Title("服务器公网 IP 或域名（用于生成分享与订阅链接）").Value(&cur.PublicHost),
+		huh.NewSelect[string]().Title("VPS 流量计费口径").Options(
+			huh.NewOption("双向合计 (in_plus_out)", "in_plus_out"),
+			huh.NewOption("仅计算流出 (out_only)", "out_only"),
+			huh.NewOption("取上下行较大值 (max)", "max"),
+		).Value(&cur.Billing.Mode),
+		huh.NewInput().Title("每月流量重置日（1-31）").Value(&resetDayStr),
+		huh.NewInput().Title("机器每月总流量上限 GB（0 不限）").Value(&limitGBStr),
+		huh.NewConfirm().Title("机器月流量达 95% 自动停代理（选 No 则仅发 TG 提醒不停服）").Value(&stopAt95),
+		huh.NewInput().Title("默认单用户限速 Mbps（0 不限）").Value(&defaultSpeedStr),
+	)).Run()
+	if err != nil {
+		return err
+	}
+
+	d, err := strconv.Atoi(strings.TrimSpace(resetDayStr))
+	if err != nil || d < 1 || d > 31 {
+		return fmt.Errorf("重置日必须是 1-31 的整数")
+	}
+	g, err := strconv.ParseFloat(strings.TrimSpace(limitGBStr), 64)
+	if err != nil || g < 0 {
+		return fmt.Errorf("月流量上限必须是非负数字")
+	}
+	sp, err := strconv.Atoi(strings.TrimSpace(defaultSpeedStr))
+	if err != nil || sp < 0 {
+		return fmt.Errorf("默认限速必须是非负整数 Mbps")
+	}
+	cur.Billing.ResetDay = d
+	cur.Billing.MonthlyLimitGB = g
+	cur.Billing.StopAt95 = &stopAt95
+	cur.DefaultSpeedMbps = sp
+
+	if _, err := client.UpdateSettings(*cur); err != nil {
+		return err
+	}
+	fmt.Println("基础与账期配置已保存并实时生效。")
 	return nil
 }
 
