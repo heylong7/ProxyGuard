@@ -33,7 +33,7 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 				huh.NewOption("4. 协议开关与新增协议（自动同步全员）", "protocols"),
 				huh.NewOption("5. 域名黑名单管理（如 ping0.cc / ipqualityscore.com）", "block"),
 				huh.NewOption("6. Telegram 与 LLM 配置", "tg_llm"),
-				huh.NewOption("7. Sub-Store 订阅接口配置", "sub"),
+				huh.NewOption("7. 订阅接口配置", "sub"),
 				huh.NewOption("0. 退出", "exit"),
 			).
 			Value(&action).
@@ -440,7 +440,7 @@ func menuSubscription(client *api.Client) error {
 	}
 	err = huh.NewForm(huh.NewGroup(
 		huh.NewInput().
-			Title("订阅接口监听地址（留空关闭；跨机 Sub-Store 填如 :2096，本机反代填 127.0.0.1:2096）").
+			Title("订阅接口监听地址（留空关闭；跨机读取填如 :2096，本机反代填 127.0.0.1:2096）").
 			Value(&cur.Subscription.Listen),
 		huh.NewInput().
 			Title("对外访问前缀 Base URL（可选，配了反代域名填如 https://sub.example.com，留空按公网 IP+端口拼接）").
@@ -454,9 +454,9 @@ func menuSubscription(client *api.Client) error {
 		return err
 	}
 	if updated.Subscription.Listen == "" {
-		fmt.Println("Sub-Store 订阅接口已关闭。")
+		fmt.Println("订阅接口已关闭。")
 	} else {
-		fmt.Printf("Sub-Store 订阅接口已生效（监听: %s）。可使用 pg url <用户> 查看订阅地址。\n", updated.Subscription.Listen)
+		fmt.Printf("订阅接口已生效（监听: %s）。可使用 pg url <用户> 查看订阅地址。\n", updated.Subscription.Listen)
 	}
 	return nil
 }
@@ -643,7 +643,7 @@ func printStatus(client *api.Client, user string) error {
 
 func printShareLinks(links []core.ShareLink, subURL string, withQR bool) {
 	if subURL != "" {
-		fmt.Printf("\n[SUB-STORE 订阅地址]\n%s\n", subURL)
+		fmt.Printf("\n[订阅地址]\n%s\n", subURL)
 		if withQR {
 			qrterminal.GenerateHalfBlock(subURL, qrterminal.L, os.Stdout)
 		}
