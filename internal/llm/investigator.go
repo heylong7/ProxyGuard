@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,41 +13,63 @@ import (
 	"proxy-guard/internal/guard"
 	"proxy-guard/internal/store"
 
-	openai "github.com/sashabaranov/go-openai"
+	openai "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
+	"github.com/openai/openai-go/v4/shared"
 )
 
-const systemPrompt = `你是 ProxyGuard 拼车代理运维查案助手，运行在 Telegram 私聊中。
-你的职责是帮管理员免登录 SSH 调查告警和用户近期活动：
-1. 只能调用只读查询工具获取客观数据，绝不猜测，也绝不声称已执行封禁或限速。
-2. 回答使用简洁大白话中文，先给结论，再列关键证据（如来源 IP 数、Top 域名、拦截命中、24 小时活跃分布）。
-3. 如需管理员处置，直接在结尾建议可用指令（如 /limit <用户名> <Mbps> 或 /ban <用户名>）。`
+const systemPrompt = `你是 ProxyGuard 拼车运维排查助手。你只拥有只读查询工具，禁止编造数据，禁止声称已执行封禁或修改操作。
+请先调用工具查询真实统计、Top 域名、来源 IP 和告警记录，再用简洁中文向管理员汇报发现和建议操作（例如是否建议在 TG 执行 /limit 或 /ban）。`
+
+type chatTurn struct {
+	role    string // "user" | "assistant"
+	content string
+}
+
+type toolSpec struct {
+	name        string
+	description string
+	parameters  map[string]any
+}
 
 type Investigator struct {
-	client  *openai.Client
+	client  openai.Client
 	model   string
+	apiType string
 	store   *store.Store
 	tracker *core.Tracker
 	host    *guard.HostGuard
 
 	mu      sync.Mutex
-	history map[int64][]openai.ChatCompletionMessage
+	history map[int64][]chatTurn
 }
 
 func NewInvestigator(cfg config.LLMConfig, st *store.Store, tr *core.Tracker, host *guard.HostGuard) *Investigator {
 	if cfg.APIKey == "" || cfg.Model == "" {
 		return nil
 	}
-	ocfg := openai.DefaultConfig(cfg.APIKey)
-	if cfg.BaseURL != "" {
-		ocfg.BaseURL = cfg.BaseURL
+	apiType, err := config.NormalizeLLMAPIType(cfg.APIType)
+	if err != nil {
+		apiType = config.LLMAPIChatCompletions
+	}
+	opts := []option.RequestOption{
+		option.WithAPIKey(cfg.APIKey),
+	}
+	if baseURL := strings.TrimSpace(cfg.BaseURL); baseURL != "" {
+		opts = append(opts, option.WithBaseURL(baseURL))
+		if strings.HasPrefix(strings.ToLower(baseURL), "http://") {
+			opts = append(opts, option.WithUnsafeAllowHTTP())
+		}
 	}
 	return &Investigator{
-		client:  openai.NewClientWithConfig(ocfg),
+		client:  openai.NewClient(opts...),
 		model:   cfg.Model,
+		apiType: apiType,
 		store:   st,
 		tracker: tr,
 		host:    host,
-		history: make(map[int64][]openai.ChatCompletionMessage),
+		history: make(map[int64][]chatTurn),
 	}
 }
 
@@ -58,53 +81,29 @@ func (in *Investigator) Clear(chatID int64) {
 
 func (in *Investigator) Ask(ctx context.Context, chatID int64, question string) (string, error) {
 	in.mu.Lock()
-	hist := append([]openai.ChatCompletionMessage(nil), in.history[chatID]...)
+	hist := append([]chatTurn(nil), in.history[chatID]...)
 	in.mu.Unlock()
 
-	msgs := make([]openai.ChatCompletionMessage, 0, len(hist)+2)
-	msgs = append(msgs, openai.ChatCompletionMessage{Role: openai.ChatMessageRoleSystem, Content: systemPrompt})
-	msgs = append(msgs, hist...)
-	msgs = append(msgs, openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: question})
-
-	tools := in.toolDefs()
-	var finalReply string
-
-	for range 4 {
-		resp, err := in.client.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
-			Model:    in.model,
-			Messages: msgs,
-			Tools:    tools,
-		})
-		if err != nil {
-			return "", err
-		}
-		if len(resp.Choices) == 0 {
-			return "模型未返回内容。", nil
-		}
-		msg := resp.Choices[0].Message
-		msgs = append(msgs, msg)
-
-		if len(msg.ToolCalls) == 0 {
-			finalReply = msg.Content
-			break
-		}
-		for _, tc := range msg.ToolCalls {
-			out := in.execTool(tc.Function.Name, tc.Function.Arguments)
-			msgs = append(msgs, openai.ChatCompletionMessage{
-				Role:       openai.ChatMessageRoleTool,
-				ToolCallID: tc.ID,
-				Content:    out,
-			})
-		}
+	var (
+		finalReply string
+		err        error
+	)
+	if in.apiType == config.LLMAPIResponses {
+		finalReply, err = in.askResponses(ctx, hist, question)
+	} else {
+		finalReply, err = in.askChatCompletions(ctx, hist, question)
 	}
-	if finalReply == "" {
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(finalReply) == "" {
 		finalReply = "已查询完毕，但未生成总结，请换个方式再问一次。"
 	}
 
 	// Keep last 6 turns (12 messages) in memory.
 	hist = append(hist,
-		openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: question},
-		openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: finalReply},
+		chatTurn{role: "user", content: question},
+		chatTurn{role: "assistant", content: finalReply},
 	)
 	if len(hist) > 12 {
 		hist = hist[len(hist)-12:]
@@ -116,41 +115,166 @@ func (in *Investigator) Ask(ctx context.Context, chatID int64, question string) 
 	return finalReply, nil
 }
 
-func (in *Investigator) toolDefs() []openai.Tool {
-	return []openai.Tool{
+func (in *Investigator) askChatCompletions(ctx context.Context, hist []chatTurn, question string) (string, error) {
+	msgs := make([]openai.ChatCompletionMessageParamUnion, 0, len(hist)+2)
+	msgs = append(msgs, openai.SystemMessage(systemPrompt))
+	for _, h := range hist {
+		if h.role == "assistant" {
+			msgs = append(msgs, openai.AssistantMessage(h.content))
+		} else {
+			msgs = append(msgs, openai.UserMessage(h.content))
+		}
+	}
+	msgs = append(msgs, openai.UserMessage(question))
+
+	tools := chatToolDefs()
+	for range 4 {
+		resp, err := in.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+			Model:    shared.ChatModel(in.model),
+			Messages: msgs,
+			Tools:    tools,
+		})
+		if err != nil {
+			return "", err
+		}
+		if len(resp.Choices) == 0 {
+			return "模型未返回内容。", nil
+		}
+		msg := resp.Choices[0].Message
+		msgs = append(msgs, msg.ToParam())
+
+		if len(msg.ToolCalls) == 0 {
+			return msg.Content, nil
+		}
+		for _, tc := range msg.ToolCalls {
+			out := in.execTool(tc.Function.Name, tc.Function.Arguments)
+			msgs = append(msgs, openai.ToolMessage(out, tc.ID))
+		}
+	}
+	return "", nil
+}
+
+func (in *Investigator) askResponses(ctx context.Context, hist []chatTurn, question string) (string, error) {
+	input := make(responses.ResponseInputParam, 0, len(hist)+1)
+	for _, h := range hist {
+		role := responses.EasyInputMessageRoleUser
+		if h.role == "assistant" {
+			role = responses.EasyInputMessageRoleAssistant
+		}
+		input = append(input, responses.ResponseInputItemParamOfMessage(h.content, role))
+	}
+	input = append(input, responses.ResponseInputItemParamOfMessage(question, responses.EasyInputMessageRoleUser))
+
+	tools := responseToolDefs()
+	for range 4 {
+		resp, err := in.client.Responses.New(ctx, responses.ResponseNewParams{
+			Model:        shared.ResponsesModel(in.model),
+			Instructions: openai.String(systemPrompt),
+			Input: responses.ResponseNewParamsInputUnion{
+				OfInputItemList: input,
+			},
+			Tools: tools,
+		})
+		if err != nil {
+			return "", err
+		}
+
+		var calls []responses.ResponseFunctionToolCall
+		for _, item := range resp.Output {
+			if item.Type == "function_call" {
+				calls = append(calls, item.AsFunctionCall())
+			}
+		}
+		if len(calls) == 0 {
+			if txt := resp.OutputText(); txt != "" {
+				return txt, nil
+			}
+			return "模型未返回内容。", nil
+		}
+		for _, fc := range calls {
+			input = append(input, responses.ResponseInputItemParamOfFunctionCall(fc.Arguments, fc.CallID, fc.Name))
+			out := in.execTool(fc.Name, fc.Arguments)
+			input = append(input, responses.ResponseInputItemUnionParam{
+				OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
+					CallID: openai.String(fc.CallID),
+					Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
+						OfString: openai.String(out),
+					},
+				},
+			})
+		}
+	}
+	return "", nil
+}
+
+func toolSpecs() []toolSpec {
+	return []toolSpec{
 		{
-			Type: openai.ToolTypeFunction,
-			Function: &openai.FunctionDefinition{
-				Name:        "get_user_activity",
-				Description: "查询某个用户最近 N 小时的 Top 访问域名、连接数、拦截命中、来源 IP 列表和 24 小时活跃分布",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"user":{"type":"string"},"hours":{"type":"integer"}},"required":["user"]}`),
+			name:        "get_user_activity",
+			description: "查询某个用户最近 N 小时的 Top 访问域名、连接数、拦截命中、来源 IP 列表和 24 小时活跃分布",
+			parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"user":  map[string]any{"type": "string"},
+					"hours": map[string]any{"type": "integer"},
+				},
+				"required": []string{"user"},
 			},
 		},
 		{
-			Type: openai.ToolTypeFunction,
-			Function: &openai.FunctionDefinition{
-				Name:        "get_recent_alerts",
-				Description: "查询最近触发的异常告警记录，可按用户名筛选",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"user":{"type":"string"},"limit":{"type":"integer"}}}`),
+			name:        "get_recent_alerts",
+			description: "查询最近触发的异常告警记录，可按用户名筛选",
+			parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"user":  map[string]any{"type": "string"},
+					"limit": map[string]any{"type": "integer"},
+				},
 			},
 		},
 		{
-			Type: openai.ToolTypeFunction,
-			Function: &openai.FunctionDefinition{
-				Name:        "get_user_overview",
-				Description: "查询某个用户（或留空查全部用户）的已用流量、流量上限、限速、到期时间和当前连接数",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"user":{"type":"string"}}}`),
+			name:        "get_user_overview",
+			description: "查询某个用户（或留空查全部用户）的已用流量、流量上限、限速、到期时间和当前连接数",
+			parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"user": map[string]any{"type": "string"},
+				},
 			},
 		},
 		{
-			Type: openai.ToolTypeFunction,
-			Function: &openai.FunctionDefinition{
-				Name:        "get_host_status",
-				Description: "查询 VPS 机器的 CPU、内存、本月总流量与 95% 停服保护状态",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+			name:        "get_host_status",
+			description: "查询 VPS 机器的 CPU、内存、本月总流量与 95% 停服保护状态",
+			parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
 			},
 		},
 	}
+}
+
+func chatToolDefs() []openai.ChatCompletionToolUnionParam {
+	specs := toolSpecs()
+	out := make([]openai.ChatCompletionToolUnionParam, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+			Name:        s.name,
+			Description: openai.String(s.description),
+			Parameters:  shared.FunctionParameters(s.parameters),
+		}))
+	}
+	return out
+}
+
+func responseToolDefs() []responses.ToolUnionParam {
+	specs := toolSpecs()
+	out := make([]responses.ToolUnionParam, 0, len(specs))
+	for _, s := range specs {
+		tool := responses.ToolParamOfFunction(s.name, s.parameters, false)
+		tool.OfFunction.Description = openai.String(s.description)
+		out = append(out, tool)
+	}
+	return out
 }
 
 func (in *Investigator) execTool(name, rawArgs string) string {

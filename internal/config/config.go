@@ -122,10 +122,27 @@ type TelegramConfig struct {
 	AdminIDs []int64 `yaml:"admin_ids,omitempty"`
 }
 
+const (
+	LLMAPIChatCompletions = "chat_completions"
+	LLMAPIResponses       = "responses"
+)
+
 type LLMConfig struct {
-	BaseURL string `yaml:"base_url,omitempty"`
-	APIKey  string `yaml:"api_key,omitempty"`
-	Model   string `yaml:"model,omitempty"`
+	BaseURL string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	APIKey  string `yaml:"api_key,omitempty" json:"api_key,omitempty"`
+	Model   string `yaml:"model,omitempty" json:"model,omitempty"`
+	APIType string `yaml:"api_type,omitempty" json:"api_type,omitempty"` // chat_completions | responses
+}
+
+func NormalizeLLMAPIType(s string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", LLMAPIChatCompletions:
+		return LLMAPIChatCompletions, nil
+	case LLMAPIResponses:
+		return LLMAPIResponses, nil
+	default:
+		return "", fmt.Errorf("不支持的 llm.api_type: %q（仅支持 %s 或 %s）", s, LLMAPIChatCompletions, LLMAPIResponses)
+	}
 }
 
 type SubscriptionConfig struct {
@@ -193,6 +210,11 @@ func Load(path string) (*Config, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if apiType, err := NormalizeLLMAPIType(cfg.LLM.APIType); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	} else if cfg.LLM.APIType != "" {
+		cfg.LLM.APIType = apiType
 	}
 	cfg.ApplyDefaults()
 	return cfg, nil

@@ -658,6 +658,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	req.LLM.BaseURL = strings.TrimSpace(req.LLM.BaseURL)
 	req.LLM.APIKey = strings.TrimSpace(req.LLM.APIKey)
 	req.LLM.Model = strings.TrimSpace(req.LLM.Model)
+	if apiType, err := config.NormalizeLLMAPIType(req.LLM.APIType); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	} else {
+		req.LLM.APIType = apiType
+	}
 	req.Subscription.Listen = strings.TrimSpace(req.Subscription.Listen)
 	req.Subscription.BaseURL = strings.TrimSpace(req.Subscription.BaseURL)
 
