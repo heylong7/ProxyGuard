@@ -128,10 +128,10 @@ const (
 )
 
 type LLMConfig struct {
-	BaseURL string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
-	APIKey  string `yaml:"api_key,omitempty" json:"api_key,omitempty"`
-	Model   string `yaml:"model,omitempty" json:"model,omitempty"`
-	APIType string `yaml:"api_type,omitempty" json:"api_type,omitempty"` // chat_completions | responses
+	BaseURL string `yaml:"base_url,omitempty"`
+	APIKey  string `yaml:"api_key,omitempty"`
+	Model   string `yaml:"model,omitempty"`
+	APIType string `yaml:"api_type,omitempty"` // chat_completions | responses
 }
 
 func NormalizeLLMAPIType(s string) (string, error) {
