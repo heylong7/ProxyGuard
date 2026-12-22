@@ -19,7 +19,10 @@ import (
 	"github.com/mdp/qrterminal/v3"
 )
 
-const backOption = "__back__"
+const (
+	backOption    = "__back__"
+	addUserOption = "__add_user__"
+)
 
 func runMainMenu(cfgPath string, client *api.Client) error {
 	for {
@@ -27,14 +30,11 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 		err := huh.NewSelect[string]().
 			Title("ProxyGuard 主菜单").
 			Options(
-				huh.NewOption("1. 查看机器状态和全员列表", "status"),
-				huh.NewOption("2. 管理已有用户（链接 / 限速 / 续期 / 流量 / 启停 / 删除）", "manage"),
-				huh.NewOption("3. 新增拼车用户", "add"),
-				huh.NewOption("4. 协议开关与新增协议（自动同步全员）", "protocols"),
-				huh.NewOption("5. 域名黑名单管理（如 ping0.cc / ipqualityscore.com）", "block"),
-				huh.NewOption("6. Telegram 与 LLM 配置", "tg_llm"),
-				huh.NewOption("7. 订阅接口配置", "sub"),
-				huh.NewOption("8. 基础与账期配置（公网地址 / 重置日 / 月上限 / 限速）", "base"),
+				huh.NewOption("1. 基础配置", "base_menu"),
+				huh.NewOption("2. 查看状态与全员列表", "status"),
+				huh.NewOption("3. 用户管理", "users"),
+				huh.NewOption("4. 协议管理", "protocols"),
+				huh.NewOption("5. 域名黑名单", "block"),
 				huh.NewOption("0. 退出", "exit"),
 			).
 			Value(&action).
@@ -45,25 +45,57 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 
 		var runErr error
 		switch action {
+		case "base_menu":
+			runErr = menuBaseConfig(client)
 		case "status":
 			runErr = printStatus(client, "")
-		case "manage":
+		case "users":
 			runErr = menuManageUser(client)
-		case "add":
-			runErr = menuAddUser(client)
 		case "protocols":
 			runErr = menuProtocols(client)
 		case "block":
 			runErr = menuBlockedDomains(client)
-		case "tg_llm":
-			runErr = menuTelegramLLM(client)
-		case "sub":
-			runErr = menuSubscription(client)
-		case "base":
-			runErr = menuBaseBilling(client)
 		}
 		if runErr != nil && !errors.Is(runErr, huh.ErrUserAborted) {
 			fmt.Printf("操作失败: %v\n", runErr)
+		}
+		fmt.Println()
+	}
+}
+
+func menuBaseConfig(client *api.Client) error {
+	for {
+		var op string
+		err := huh.NewSelect[string]().
+			Title("基础配置").
+			Options(
+				huh.NewOption("账期与限速（公网地址 / 重置日 / 月上限 / 默认限速）", "billing"),
+				huh.NewOption("Telegram 与 LLM 配置", "tg_llm"),
+				huh.NewOption("订阅接口配置", "sub"),
+				huh.NewOption("← 返回上一页", backOption),
+			).
+			Value(&op).
+			Run()
+		if err != nil {
+			if errors.Is(err, huh.ErrUserAborted) {
+				return nil
+			}
+			return err
+		}
+		if op == backOption {
+			return nil
+		}
+		var subErr error
+		switch op {
+		case "billing":
+			subErr = menuBaseBilling(client)
+		case "tg_llm":
+			subErr = menuTelegramLLM(client)
+		case "sub":
+			subErr = menuSubscription(client)
+		}
+		if subErr != nil && !errors.Is(subErr, huh.ErrUserAborted) {
+			fmt.Printf("操作失败: %v\n", subErr)
 		}
 		fmt.Println()
 	}
@@ -117,15 +149,36 @@ func menuAddUser(client *api.Client) error {
 
 func menuManageUser(client *api.Client) error {
 	for {
-		name, err := pickUser(client, "选择要管理的用户")
+		users, err := client.ListUsers()
+		if err != nil {
+			return err
+		}
+		opts := make([]huh.Option[string], 0, len(users)+2)
+		opts = append(opts, huh.NewOption("+ 新增拼车用户", addUserOption))
+		for _, u := range users {
+			label := fmt.Sprintf("%s  [%s | %s / %s | %d Mbps]",
+				u.Name, u.Status, config.FormatBytes(u.UsedBytes), formatLimit(u.TrafficLimitBytes), u.SpeedLimitMbps)
+			opts = append(opts, huh.NewOption(label, u.Name))
+		}
+		opts = append(opts, huh.NewOption("← 返回上一页", backOption))
+
+		var name string
+		err = huh.NewSelect[string]().Title("用户管理（选择新增或管理已有用户）").Options(opts...).Value(&name).Run()
 		if err != nil {
 			if errors.Is(err, huh.ErrUserAborted) {
 				return nil
 			}
 			return err
 		}
-		if name == "" {
+		if name == backOption || name == "" {
 			return nil
+		}
+		if name == addUserOption {
+			if err := menuAddUser(client); err != nil && !errors.Is(err, huh.ErrUserAborted) {
+				fmt.Printf("操作失败: %v\n", err)
+			}
+			fmt.Println()
+			continue
 		}
 
 		var op string
@@ -403,17 +456,23 @@ func menuTelegramLLM(client *api.Client) error {
 		idParts = append(idParts, strconv.FormatInt(id, 10))
 	}
 	adminIDsStr := strings.Join(idParts, ", ")
+	apiType, _ := config.NormalizeLLMAPIType(cur.LLM.APIType)
 
 	err = huh.NewForm(huh.NewGroup(
 		huh.NewInput().Title("Telegram Bot Token（留空关闭 Bot）").Value(&cur.Telegram.BotToken),
 		huh.NewInput().Title("Telegram 管理员 ID（多个用逗号分隔，如 123456789）").Value(&adminIDsStr),
+		huh.NewSelect[string]().Title("LLM 接口协议").Options(
+			huh.NewOption("Chat Completions (/chat/completions)", config.LLMAPIChatCompletions),
+			huh.NewOption("Responses API (/responses)", config.LLMAPIResponses),
+		).Value(&apiType),
 		huh.NewInput().Title("LLM Base URL（留空默认 OpenAI 官方，如 https://api.openai.com/v1）").Value(&cur.LLM.BaseURL),
 		huh.NewInput().Title("LLM API Key（留空关闭 AI 查案）").Value(&cur.LLM.APIKey),
-		huh.NewInput().Title("LLM 模型名（如 gpt-4o-mini）").Value(&cur.LLM.Model),
+		huh.NewInput().Title("LLM 模型名（如 gpt-4.1-mini）").Value(&cur.LLM.Model),
 	)).Run()
 	if err != nil {
 		return err
 	}
+	cur.LLM.APIType = apiType
 
 	var ids []int64
 	for _, raw := range strings.Split(adminIDsStr, ",") {
@@ -470,7 +529,7 @@ func menuBaseBilling(client *api.Client) error {
 		return err
 	}
 	resetDayStr := strconv.Itoa(cur.Billing.ResetDay)
-	limitGBStr := fmt.Sprintf("%.0f", cur.Billing.MonthlyLimitGB)
+	limitGBStr := strconv.FormatFloat(cur.Billing.MonthlyLimitGB, 'f', -1, 64)
 	defaultSpeedStr := strconv.Itoa(cur.DefaultSpeedMbps)
 	stopAt95 := cur.Billing.ShouldStopAt95()
 
@@ -545,7 +604,7 @@ func runInitWizard(cfgPath string) error {
 	}
 
 	host := cfg.PublicHost
-	limitGB := fmt.Sprintf("%.0f", cfg.Billing.MonthlyLimitGB)
+	limitGB := strconv.FormatFloat(cfg.Billing.MonthlyLimitGB, 'f', -1, 64)
 	defaultSpeed := strconv.Itoa(cfg.DefaultSpeedMbps)
 	billingMode := cfg.Billing.Mode
 	resetDay := strconv.Itoa(cfg.Billing.ResetDay)

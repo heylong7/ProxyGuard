@@ -38,7 +38,7 @@ curl -fsSL https://github.com/heylong7/ProxyGuard/raw/main/install.sh | sh
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `pg` | 打开交互主菜单（状态、用户管理、协议、黑名单、TG/LLM、订阅接口、基础账期） |
+| `pg` | 打开交互主菜单（1.基础配置 / 2.状态与列表 / 3.用户管理 / 4.协议管理 / 5.域名黑名单） |
 | `pg init` | 初始化生成 `config.yaml`（自动生成密钥，支持导入 233boy 配置） |
 | `pg serve` | 启动后台服务（由 systemd / OpenRC 托管） |
 | `pg status [user]` | 查看机器负载（CPU、内存、本月总流量）与全员状态表 |
@@ -56,8 +56,8 @@ curl -fsSL https://github.com/heylong7/ProxyGuard/raw/main/install.sh | sh
 - `/renew <user> [+30d|YYYY-MM-DD|never]`：快捷续期（即时恢复放行，到期提醒消息下也带一键续期按钮）
 - `/limit <user> <mbps>`、`/ban <user>`、`/unban <user>`：远程快操作（告警消息下方也带快捷按钮）
 - `/backup`：即时打包加密并回传 `.tar.gz.age`
-- `/clear`：清空 AI 对话上下文
-- **直接发自然语言**：由 AI 调用只读工具查该用户近期 Top 域名、来源 IP、告警记录与 24 小时活跃情况（严格只读，不自动封人）。
+- `/clear`：清空上下文
+- **直接发自然语言**：支持 OpenAI `Chat Completions` 与 `Responses API` 双协议，由模型调用只读工具查该用户近期 Top 域名、来源 IP、告警记录与 24 小时活跃情况（严格只读，不自动封人）。
 
 ## 源码编译
 

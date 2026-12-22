@@ -65,7 +65,7 @@ func Start(cfg *config.Config, st *store.Store, eng *core.Engine, host *guard.Ho
 		{Text: "ban", Description: "禁用用户并立即断流"},
 		{Text: "unban", Description: "恢复启用用户"},
 		{Text: "backup", Description: "立即生成并发送加密备份"},
-		{Text: "clear", Description: "清空 AI 查案对话上下文"},
+		{Text: "clear", Description: "清空上下文"},
 	}); err != nil {
 		log.Printf("telegram set commands failed: %v", err)
 	}
@@ -269,7 +269,7 @@ func (b *Bot) registerHandlers() {
 		if b.ai != nil {
 			b.ai.Clear(c.Chat().ID)
 		}
-		return c.Send("已清空 AI 对话上下文。")
+		return c.Send("已清空上下文。")
 	})
 
 	b.tb.Handle(&tele.InlineButton{Unique: "quick_renew30"}, func(c tele.Context) error {
