@@ -13,9 +13,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	singatomic "github.com/sagernet/sing/common/atomic"
-	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing-tun"
 	"golang.org/x/time/rate"
@@ -280,17 +278,27 @@ func (t *Tracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata 
 		return conn
 	}
 
-	counted := bufio.NewInt64CounterConn(conn, []*singatomic.Int64{&ur.readBytes, domBytes}, []*singatomic.Int64{&ur.writBytes, domBytes})
 	connCtx, cancel := context.WithCancel(context.Background())
-	rc := &rateConn{
-		Conn:    counted,
-		tracker: t,
-		user:    user,
-		ctx:     connCtx,
-		cancel:  cancel,
+	limitFn := t.rateCountFunc(connCtx, user)
+	counted := bufio.NewCounterConn(
+		conn,
+		[]N.CountFunc{
+			func(n int64) { ur.readBytes.Add(n); domBytes.Add(n) },
+			limitFn,
+		},
+		[]N.CountFunc{
+			func(n int64) { ur.writBytes.Add(n); domBytes.Add(n) },
+			limitFn,
+		},
+	)
+	tc := &trackedConn{
+		ExtendedConn: counted,
+		tracker:      t,
+		user:         user,
+		cancel:       cancel,
 	}
-	t.registerConn(user, rc, cancel)
-	return rc
+	t.registerConn(user, tc, cancel)
+	return tc
 }
 
 func (t *Tracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, matchOutbound adapter.Outbound) N.PacketConn {
@@ -305,17 +313,27 @@ func (t *Tracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn,
 		return conn
 	}
 
-	counted := bufio.NewInt64CounterPacketConn(conn, []*singatomic.Int64{&ur.readBytes, domBytes}, nil, []*singatomic.Int64{&ur.writBytes, domBytes}, nil)
 	connCtx, cancel := context.WithCancel(context.Background())
-	rpc := &ratePacketConn{
+	limitFn := t.rateCountFunc(connCtx, user)
+	counted := bufio.NewCounterPacketConn(
+		conn,
+		[]N.CountFunc{
+			func(n int64) { ur.readBytes.Add(n); domBytes.Add(n) },
+			limitFn,
+		},
+		[]N.CountFunc{
+			func(n int64) { ur.writBytes.Add(n); domBytes.Add(n) },
+			limitFn,
+		},
+	)
+	tpc := &trackedPacketConn{
 		PacketConn: counted,
 		tracker:    t,
 		user:       user,
-		ctx:        connCtx,
 		cancel:     cancel,
 	}
-	t.registerConn(user, rpc, cancel)
-	return rpc
+	t.registerConn(user, tpc, cancel)
+	return tpc
 }
 
 func (t *Tracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
@@ -368,12 +386,14 @@ func (t *Tracker) admitAndRecord(user string, metadata adapter.InboundContext, b
 			allowed = false
 		}
 	}
-	keep = append(keep, connSample{
-		ts:       nowUnix,
-		domain:   strings.ToLower(domain),
-		dst:      dstStr,
-		sourceIP: srcIP,
-	})
+	if allowed {
+		keep = append(keep, connSample{
+			ts:       nowUnix,
+			domain:   strings.ToLower(domain),
+			dst:      dstStr,
+			sourceIP: srcIP,
+		})
+	}
 	if len(keep) > 4000 {
 		keep = keep[len(keep)-4000:]
 	}
@@ -551,11 +571,17 @@ func (t *Tracker) SnapshotWindows(lastDeltas map[string]int64) []UserWindowSnaps
 	return out
 }
 
-func waitBytes(ctx context.Context, lim *rate.Limiter, n int) error {
+func (t *Tracker) rateCountFunc(ctx context.Context, user string) N.CountFunc {
+	return func(n int64) {
+		_ = waitBytes(ctx, t.limiterFor(user), n)
+	}
+}
+
+func waitBytes(ctx context.Context, lim *rate.Limiter, n int64) error {
 	if lim == nil || n <= 0 {
 		return nil
 	}
-	burst := lim.Burst()
+	burst := int64(lim.Burst())
 	if burst <= 0 {
 		burst = 64 * 1024
 	}
@@ -564,7 +590,7 @@ func waitBytes(ctx context.Context, lim *rate.Limiter, n int) error {
 		if chunk > burst {
 			chunk = burst
 		}
-		if err := lim.WaitN(ctx, chunk); err != nil {
+		if err := lim.WaitN(ctx, int(chunk)); err != nil {
 			return err
 		}
 		n -= chunk
@@ -572,73 +598,42 @@ func waitBytes(ctx context.Context, lim *rate.Limiter, n int) error {
 	return nil
 }
 
-type rateConn struct {
-	net.Conn
+// trackedConn mirrors sing-box/common/trafficcontrol.connTracker: it delegates all I/O,
+// counting, headroom/MTU probing, splice, and rate-limit hooks to sing's bufio.CounterConn.
+type trackedConn struct {
+	N.ExtendedConn
 	tracker   *Tracker
 	user      string
-	ctx       context.Context
 	cancel    context.CancelFunc
 	closeOnce sync.Once
 }
 
-func (c *rateConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 {
-		if werr := waitBytes(c.ctx, c.tracker.limiterFor(c.user), n); werr != nil {
-			return n, werr
-		}
-	}
-	return n, err
-}
-
-func (c *rateConn) Write(p []byte) (int, error) {
-	if len(p) > 0 {
-		if werr := waitBytes(c.ctx, c.tracker.limiterFor(c.user), len(p)); werr != nil {
-			return 0, werr
-		}
-	}
-	return c.Conn.Write(p)
-}
-
-func (c *rateConn) Close() error {
+func (c *trackedConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		c.cancel()
 		c.tracker.unregisterConn(c.user, c)
-		err = c.Conn.Close()
+		err = c.ExtendedConn.Close()
 	})
 	return err
 }
 
-type ratePacketConn struct {
+func (c *trackedConn) Upstream() any           { return c.ExtendedConn }
+func (c *trackedConn) ReaderReplaceable() bool { return true }
+func (c *trackedConn) WriterReplaceable() bool { return true }
+
+// trackedPacketConn mirrors sing-box/common/trafficcontrol.packetConnTracker so that
+// sing's bufio.CopyPacket unwraps to bufio.CounterPacketConn and preserves XUDP headroom/MTU
+// and pooled buffer ownership.
+type trackedPacketConn struct {
 	N.PacketConn
 	tracker   *Tracker
 	user      string
-	ctx       context.Context
 	cancel    context.CancelFunc
 	closeOnce sync.Once
 }
 
-func (c *ratePacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
-	dst, err := c.PacketConn.ReadPacket(buffer)
-	if err == nil && buffer.Len() > 0 {
-		if werr := waitBytes(c.ctx, c.tracker.limiterFor(c.user), buffer.Len()); werr != nil {
-			return dst, werr
-		}
-	}
-	return dst, err
-}
-
-func (c *ratePacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
-	if buffer.Len() > 0 {
-		if werr := waitBytes(c.ctx, c.tracker.limiterFor(c.user), buffer.Len()); werr != nil {
-			return werr
-		}
-	}
-	return c.PacketConn.WritePacket(buffer, destination)
-}
-
-func (c *ratePacketConn) Close() error {
+func (c *trackedPacketConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		c.cancel()
@@ -647,3 +642,7 @@ func (c *ratePacketConn) Close() error {
 	})
 	return err
 }
+
+func (c *trackedPacketConn) Upstream() any           { return c.PacketConn }
+func (c *trackedPacketConn) ReaderReplaceable() bool { return true }
+func (c *trackedPacketConn) WriterReplaceable() bool { return true }

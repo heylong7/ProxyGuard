@@ -17,7 +17,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 )
 
 func TestTrackerRateLimitAndByteCounting(t *testing.T) {
@@ -285,4 +288,204 @@ func freePort(t *testing.T) uint16 {
 	}
 	defer ln.Close()
 	return uint16(ln.Addr().(*net.TCPAddr).Port)
+}
+
+type mockHeadroomConn struct {
+	net.Conn
+	front, rear int
+}
+
+func (c *mockHeadroomConn) FrontHeadroom() int { return c.front }
+func (c *mockHeadroomConn) RearHeadroom() int  { return c.rear }
+
+type mockXUDPPacketConn struct {
+	front, rear, readerMTU, writerMTU int
+	mu                                sync.Mutex
+	closed                            bool
+	closeCh                           chan struct{}
+	packets                           int
+	totalBytes                        int
+	srcPackets                        [][]byte
+	srcIdx                            int
+}
+
+func newMockXUDPPacketConn(front, rear, rMTU, wMTU int) *mockXUDPPacketConn {
+	return &mockXUDPPacketConn{
+		front:     front,
+		rear:      rear,
+		readerMTU: rMTU,
+		writerMTU: wMTU,
+		closeCh:   make(chan struct{}),
+	}
+}
+
+func (m *mockXUDPPacketConn) FrontHeadroom() int { return m.front }
+func (m *mockXUDPPacketConn) RearHeadroom() int  { return m.rear }
+func (m *mockXUDPPacketConn) ReaderMTU() int     { return m.readerMTU }
+func (m *mockXUDPPacketConn) WriterMTU() int     { return m.writerMTU }
+
+func (m *mockXUDPPacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return M.Socksaddr{}, net.ErrClosed
+	}
+	if m.srcIdx >= len(m.srcPackets) {
+		m.mu.Unlock()
+		return M.Socksaddr{}, io.EOF
+	}
+	p := m.srcPackets[m.srcIdx]
+	m.srcIdx++
+	m.mu.Unlock()
+	_, err := buffer.Write(p)
+	return M.ParseSocksaddrHostPort("1.1.1.1", 53), err
+}
+
+func (m *mockXUDPPacketConn) WritePacket(buffer *buf.Buffer, _ M.Socksaddr) error {
+	defer buffer.Release()
+	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
+	if closed {
+		return net.ErrClosed
+	}
+	n := buffer.Len()
+	// Reproduces sing-vmess.(*serverMuxPacketConn).WritePacket calling ExtendHeader(27).
+	if m.front > 0 {
+		_ = buffer.ExtendHeader(m.front)
+	}
+	m.mu.Lock()
+	m.packets++
+	m.totalBytes += n
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockXUDPPacketConn) Close() error {
+	m.mu.Lock()
+	if !m.closed {
+		m.closed = true
+		close(m.closeCh)
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockXUDPPacketConn) LocalAddr() net.Addr              { return &net.UDPAddr{} }
+func (m *mockXUDPPacketConn) SetDeadline(time.Time) error      { return nil }
+func (m *mockXUDPPacketConn) SetReadDeadline(time.Time) error  { return nil }
+func (m *mockXUDPPacketConn) SetWriteDeadline(time.Time) error { return nil }
+
+func TestTrackerUpstreamHeadroomAndXUDPCopyPacket(t *testing.T) {
+	tr := NewTracker(0)
+	tr.SyncUsers([]store.User{
+		{Name: "alice", Enabled: true, SpeedLimitMbps: 2}, // 250,000 B/s, burst 250,000 B
+	}, 0, time.Now().Unix())
+
+	meta := adapter.InboundContext{
+		User:        "alice",
+		Source:      M.SocksaddrFrom(netip.MustParseAddr("198.51.100.30"), 33333),
+		Domain:      "dns.google",
+		Destination: M.ParseSocksaddrHostPort("dns.google", 53),
+	}
+
+	// 1. TCP Conn headroom penetration
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	wrappedTCP := tr.RoutedConnection(context.Background(), &mockHeadroomConn{Conn: c1, front: 27, rear: 16}, meta, nil, nil)
+	defer wrappedTCP.Close()
+	if got := N.CalculateFrontHeadroom(wrappedTCP); got != 27 {
+		t.Fatalf("expected TCP front headroom 27, got %d", got)
+	}
+	if got := N.CalculateRearHeadroom(wrappedTCP); got != 16 {
+		t.Fatalf("expected TCP rear headroom 16, got %d", got)
+	}
+
+	// 2. PacketConn headroom/MTU penetration + bufio.CopyPacket XUDP ExtendHeader(27) + rate limit
+	dst := newMockXUDPPacketConn(27, 12, 1400, 1200)
+	wrappedUDP := tr.RoutedPacketConnection(context.Background(), dst, meta, nil, nil)
+	defer wrappedUDP.Close()
+
+	if got := N.CalculateFrontHeadroom(wrappedUDP); got != 27 {
+		t.Fatalf("expected UDP front headroom 27, got %d", got)
+	}
+	if got := N.CalculateRearHeadroom(wrappedUDP); got != 12 {
+		t.Fatalf("expected UDP rear headroom 12, got %d", got)
+	}
+	if got := N.CalculateMTU(wrappedUDP, wrappedUDP); got != 1400 {
+		t.Fatalf("expected UDP MTU 1400, got %d", got)
+	}
+
+	// Send 400 KiB across 400 x 1 KiB packets at 2 Mbps (250 KB/s, burst 250 KB) -> must throttle and not panic.
+	src := newMockXUDPPacketConn(0, 0, 1400, 1400)
+	pkt := make([]byte, 1024)
+	for range 400 {
+		src.srcPackets = append(src.srcPackets, pkt)
+	}
+	start := time.Now()
+	copied, err := bufio.CopyPacket(wrappedUDP, src)
+	elapsed := time.Since(start)
+	if err != nil && err != io.EOF {
+		t.Fatalf("CopyPacket failed: %v", err)
+	}
+	if copied != 400*1024 || dst.packets != 400 || dst.totalBytes != 400*1024 {
+		t.Fatalf("unexpected copied=%d dst.packets=%d dst.totalBytes=%d", copied, dst.packets, dst.totalBytes)
+	}
+	if elapsed < 350*time.Millisecond {
+		t.Fatalf("expected 2 Mbps limiter to throttle 400 KiB to >=350ms, took %v", elapsed)
+	}
+	deltas := tr.FlushTraffic()
+	if deltas["alice"] != 400*1024 {
+		t.Fatalf("expected 409600 counted bytes, got %d", deltas["alice"])
+	}
+}
+
+func TestTrackerPacketKickWhileThrottledAndEnforceMaxIPs(t *testing.T) {
+	tr := NewTracker(0)
+	tr.SetIPLimit(1, true)
+	tr.SyncUsers([]store.User{
+		{Name: "bob", Enabled: true, SpeedLimitMbps: 1},
+	}, 0, time.Now().Unix())
+
+	meta1 := adapter.InboundContext{
+		User:        "bob",
+		Source:      M.SocksaddrFrom(netip.MustParseAddr("198.51.100.1"), 1111),
+		Destination: M.ParseSocksaddrHostPort("1.1.1.1", 53),
+	}
+	dst := newMockXUDPPacketConn(27, 0, 1400, 1400)
+	wrapped := tr.RoutedPacketConnection(context.Background(), dst, meta1, nil, nil)
+
+	// Second IP must be rejected repeatedly (must not pollute sample window).
+	meta2 := meta1
+	meta2.Source = M.SocksaddrFrom(netip.MustParseAddr("198.51.100.2"), 2222)
+	for i := range 2 {
+		c1, c2 := net.Pipe()
+		_ = tr.RoutedConnection(context.Background(), c1, meta2, nil, nil)
+		_ = c2.Close()
+		if _, err := c1.Write([]byte("x")); err == nil {
+			t.Fatalf("attempt %d: expected second IP to be closed by enforceMaxIPs", i+1)
+		}
+	}
+
+	// Send packets until throttled, then disable user and ensure CopyPacket unblocks promptly.
+	src := newMockXUDPPacketConn(0, 0, 1400, 1400)
+	pkt := make([]byte, 8*1024)
+	for range 200 {
+		src.srcPackets = append(src.srcPackets, pkt)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := bufio.CopyPacket(wrapped, src)
+		done <- err
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	tr.SyncUsers([]store.User{{Name: "bob", Enabled: false}}, 0, time.Now().Unix())
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for throttled packet copy to exit on disable")
+	}
+	_ = wrapped.Close()
 }
