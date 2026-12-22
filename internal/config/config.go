@@ -187,7 +187,7 @@ func Default() *Config {
 			MaxSourceIPs10m:      4,
 			MinHighConns:         300,
 			ConnMedianMultiplier: 10,
-			SameDomain5m:         150,
+			SameDomain5m:         500,
 			PortScan5m:           200,
 			SustainedBWMinutes:   30,
 			SustainedBWMbps:      30,

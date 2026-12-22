@@ -142,7 +142,7 @@ func BuildOptions(ctx context.Context, cfg *config.Config, users []store.User, p
 			inbounds = append(inbounds, inb)
 		}
 
-		if cfg.Protocols.Shadowsocks.Enabled {
+		if cfg.Protocols.Shadowsocks.Enabled && len(users) > 0 {
 			sUsers := make([]map[string]any, 0, len(users))
 			for _, u := range users {
 				sUsers = append(sUsers, map[string]any{

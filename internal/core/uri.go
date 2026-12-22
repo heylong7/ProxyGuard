@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"proxy-guard/internal/config"
@@ -28,7 +29,7 @@ func BuildShareLinks(cfg *config.Config, u store.User) []ShareLink {
 		uri := &url.URL{
 			Scheme:   "vless",
 			User:     url.User(u.UUID),
-			Host:     fmt.Sprintf("%s:%d", host, p.ListenPort),
+			Host:     net.JoinHostPort(host, strconv.Itoa(int(p.ListenPort))),
 			Fragment: fmt.Sprintf("%s-vless", u.Name),
 		}
 		q := uri.Query()
@@ -53,7 +54,7 @@ func BuildShareLinks(cfg *config.Config, u store.User) []ShareLink {
 		uri := &url.URL{
 			Scheme:   "hysteria2",
 			User:     url.User(u.UUID),
-			Host:     fmt.Sprintf("%s:%d", host, p.ListenPort),
+			Host:     net.JoinHostPort(host, strconv.Itoa(int(p.ListenPort))),
 			Fragment: fmt.Sprintf("%s-hy2", u.Name),
 		}
 		q := uri.Query()
@@ -75,7 +76,7 @@ func BuildShareLinks(cfg *config.Config, u store.User) []ShareLink {
 		uri := &url.URL{
 			Scheme:   "ss",
 			User:     url.User(encoded),
-			Host:     fmt.Sprintf("%s:%d", host, p.ListenPort),
+			Host:     net.JoinHostPort(host, strconv.Itoa(int(p.ListenPort))),
 			Fragment: fmt.Sprintf("%s-ss2022", u.Name),
 		}
 		out = append(out, ShareLink{Protocol: "shadowsocks", URI: uri.String()})
@@ -86,7 +87,7 @@ func BuildShareLinks(cfg *config.Config, u store.User) []ShareLink {
 		uri := &url.URL{
 			Scheme:   "trojan",
 			User:     url.User(u.UUID),
-			Host:     fmt.Sprintf("%s:%d", host, p.ListenPort),
+			Host:     net.JoinHostPort(host, strconv.Itoa(int(p.ListenPort))),
 			Fragment: fmt.Sprintf("%s-trojan", u.Name),
 		}
 		q := uri.Query()

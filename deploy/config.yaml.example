@@ -16,8 +16,10 @@ billing:
   mode: in_plus_out
   # 每月流量重置日（1-31，小月按月底算）
   reset_day: 1
-  # 机器每月总流量上限 GB（达 85% 提醒，达 95% 自动停代理保 SSH/TG，0 不限）
+  # 机器每月总流量上限 GB（0 不限）
   monthly_limit_gb: 1000
+  # 达 95% 自动停代理保 SSH/TG；设为 false 时仅发 TG 提醒不停服
+  stop_at_95: true
 
 protocols:
   vless:
@@ -69,7 +71,7 @@ alerts:
   enforce_max_ips: false
   min_high_conns: 300
   conn_median_multiplier: 10
-  same_domain_5m: 150
+  same_domain_5m: 500
   port_scan_5m: 200
   sustained_bw_minutes: 30
   sustained_bw_mbps: 30
@@ -84,7 +86,8 @@ telegram:
 # llm:
 #   base_url: "https://api.openai.com/v1"
 #   api_key: "sk-..."
-#   model: "gpt-4o-mini"
+#   model: "gpt-4.1-mini"
+#   api_type: "chat_completions" # chat_completions | responses
 
 backup:
   # 使用 age-keygen 生成公钥填在此处

@@ -92,7 +92,7 @@ func TestDetectorHeuristicsWhitelistAndCooldown(t *testing.T) {
 			User:             "alice",
 			ActiveConns:      350,
 			SourceIPs10m:     []string{"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"},
-			DomainConns5m:    map[string]int{"googlevideo.com": 500, "promo.example.com": 200},
+			DomainConns5m:    map[string]int{"googlevideo.com": 500, "promo.example.com": 550},
 			DistinctDsts5m:   250,
 			RecentBytesDelta: 150 * 1024 * 1024, // ~20 Mbps over 1 min
 			SpeedLimitMbps:   20,                // >= 80% of 20 Mbps
