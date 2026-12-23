@@ -173,7 +173,7 @@ func (b *Bot) registerHandlers() {
 			if u.ExpireAt > 0 {
 				exp = time.Unix(u.ExpireAt, 0).Format("2006-01-02")
 			}
-			fmt.Fprintf(&sb, "• %s [%s] %s/%s | 限速:%s | 到期:%s | %dIP/%d连\n",
+			fmt.Fprintf(&sb, "• %s [%s] %s/%s | 限速:%s | 到期:%s | %d IP / %d 活跃连接\n",
 				u.Name, u.StatusText(now), config.FormatBytes(u.UsedBytes), lim, sp, exp, len(sn.SourceIPs10m), sn.ActiveConns)
 		}
 		return c.Send(sb.String())
@@ -316,12 +316,18 @@ func (b *Bot) registerHandlers() {
 			return c.Send("未配置 AI 查案（在 config.yaml 填入 llm.base_url / api_key / model 后重启即可使用）。")
 		}
 		go func(chatID int64, q string) {
+			_ = b.tb.Notify(tele.ChatID(chatID), tele.Typing)
+			placeholder, _ := b.tb.Send(tele.ChatID(chatID), "正在查询分析中...")
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			reply, err := b.ai.Ask(ctx, chatID, q)
 			if err != nil {
-				_, _ = b.tb.Send(tele.ChatID(chatID), "AI 查案失败: "+err.Error())
-				return
+				reply = "AI 查案失败: " + err.Error()
+			}
+			if placeholder != nil {
+				if _, editErr := b.tb.Edit(placeholder, reply); editErr == nil {
+					return
+				}
 			}
 			_, _ = b.tb.Send(tele.ChatID(chatID), reply)
 		}(c.Chat().ID, text)

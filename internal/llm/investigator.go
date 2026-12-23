@@ -3,6 +3,8 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -20,7 +22,8 @@ import (
 )
 
 const systemPrompt = `你是 ProxyGuard 拼车运维排查助手。你只拥有只读查询工具，禁止编造数据，禁止声称已执行封禁或修改操作。
-请先调用工具查询真实统计、Top 域名、来源 IP 和告警记录，再用简洁中文向管理员汇报发现和建议操作（例如是否建议在 TG 执行 /limit 或 /ban）。`
+请先调用工具查询真实统计、Top 域名、来源 IP 和告警记录，再用简洁中文向管理员汇报发现和建议操作（例如是否建议在 TG 执行 /limit 或 /ban）。
+若用户 Top 域名中大量出现国内常见域名（如 weixin.qq.com、163.com、digicert.cn、alipay.com、.cn 等），优先提示管理员对方可能误开启了全局代理，建议切回规则分流以节省节点流量。`
 
 type chatTurn struct {
 	role    string // "user" | "assistant"
@@ -94,7 +97,7 @@ func (in *Investigator) Ask(ctx context.Context, chatID int64, question string) 
 		finalReply, err = in.askChatCompletions(ctx, hist, question)
 	}
 	if err != nil {
-		return "", err
+		return "", formatOpenAIError(err)
 	}
 	if strings.TrimSpace(finalReply) == "" {
 		finalReply = "已查询完毕，但未生成总结，请换个方式再问一次。"
@@ -299,6 +302,10 @@ func (in *Investigator) execTool(name, rawArgs string) string {
 			args.Limit = 10
 		}
 		alerts, _ := in.store.RecentAlerts(args.User, args.Limit)
+		loc := in.location()
+		for i := range alerts {
+			alerts[i].CreatedAt = alerts[i].CreatedAt.In(loc)
+		}
 		b, _ := json.Marshal(alerts)
 		return string(b)
 	case "get_user_overview":
@@ -363,19 +370,40 @@ func (in *Investigator) toolUserActivity(user string, hours int) string {
 	}
 	sort.Strings(ips)
 
+	type hourItem struct {
+		Hour  string `json:"hour"`
+		Conns int64  `json:"conns"`
+		Bytes int64  `json:"bytes"`
+	}
 	var activeHours int
 	var liveConns int
+	var rawHours []core.HourBucket
 	nowHour := time.Now().Unix() / 3600
+	loc := in.location()
 	for _, sn := range in.tracker.SnapshotWindows(nil) {
 		if sn.User == user {
 			liveConns = sn.ActiveConns
 			for _, b := range sn.Hours24 {
-				if b.HourKey > nowHour-24 && b.HourKey <= nowHour && b.Conns > 0 {
-					activeHours++
+				if b.HourKey > nowHour-24 && b.HourKey <= nowHour {
+					if b.Active() {
+						activeHours++
+					}
+					if b.Conns > 0 || b.Bytes > 0 {
+						rawHours = append(rawHours, b)
+					}
 				}
 			}
 			break
 		}
+	}
+	sort.Slice(rawHours, func(i, j int) bool { return rawHours[i].HourKey < rawHours[j].HourKey })
+	hourly := make([]hourItem, 0, len(rawHours))
+	for _, b := range rawHours {
+		hourly = append(hourly, hourItem{
+			Hour:  time.Unix(b.HourKey*3600, 0).In(loc).Format("01-02 15:00"),
+			Conns: b.Conns,
+			Bytes: b.Bytes,
+		})
 	}
 
 	res := map[string]any{
@@ -383,6 +411,7 @@ func (in *Investigator) toolUserActivity(user string, hours int) string {
 		"window_hours":       hours,
 		"live_conns":         liveConns,
 		"active_hours_24h":   activeHours,
+		"hourly_24h":         hourly,
 		"source_ip_count":    len(ips),
 		"source_ips":         ips,
 		"top_domains":        top,
@@ -414,7 +443,7 @@ func (in *Investigator) toolUserOverview(user string) string {
 		sn := snapMap[u.Name]
 		exp := "永久"
 		if u.ExpireAt > 0 {
-			exp = time.Unix(u.ExpireAt, 0).Format("2006-01-02")
+			exp = time.Unix(u.ExpireAt, 0).In(in.location()).Format("2006-01-02")
 		}
 		out = append(out, map[string]any{
 			"name":            u.Name,
@@ -431,4 +460,29 @@ func (in *Investigator) toolUserOverview(user string) string {
 	}
 	b, _ := json.Marshal(out)
 	return string(b)
+}
+
+func (in *Investigator) location() *time.Location {
+	if in.host != nil {
+		return in.host.Location()
+	}
+	return time.Local
+}
+
+func formatOpenAIError(err error) error {
+	var apiErr *openai.Error
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+	var details []string
+	if code := strings.TrimSpace(apiErr.Code); code != "" {
+		details = append(details, code)
+	}
+	if msg := strings.TrimSpace(apiErr.Message); msg != "" {
+		details = append(details, msg)
+	}
+	if len(details) == 0 {
+		return err
+	}
+	return fmt.Errorf("%s (%s)", apiErr.Error(), strings.Join(details, ": "))
 }
