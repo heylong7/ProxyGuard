@@ -7,6 +7,8 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
+	_ "time/tzdata"
 
 	"proxy-guard/internal/api"
 	"proxy-guard/internal/backup"
@@ -31,6 +33,9 @@ func runServe(cfgPath string) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("加载配置 %s 失败（可先运行 pg init）: %w", cfgPath, err)
+	}
+	if loc, err := time.LoadLocation(cfg.Timezone); err == nil {
+		time.Local = loc
 	}
 	st, err := store.Open(cfg.DBPath())
 	if err != nil {

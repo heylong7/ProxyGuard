@@ -14,21 +14,39 @@ import (
 
 type Detector struct {
 	mu           sync.Mutex
-	cfg          *config.Config
+	alerts       config.AlertConfig
 	store        *store.Store
 	onAlert      func(store.Alert)
 	lastAlert    map[string]time.Time
 	sustainedMin map[string]int
 }
 
+func cloneAlertConfig(ac config.AlertConfig) config.AlertConfig {
+	ac.DomainWhitelist = append([]string(nil), ac.DomainWhitelist...)
+	return ac
+}
+
 func NewDetector(cfg *config.Config, st *store.Store, onAlert func(store.Alert)) *Detector {
 	return &Detector{
-		cfg:          cfg,
+		alerts:       cloneAlertConfig(cfg.Alerts),
 		store:        st,
 		onAlert:      onAlert,
 		lastAlert:    make(map[string]time.Time),
 		sustainedMin: make(map[string]int),
 	}
+}
+
+func (d *Detector) UpdateAlerts(ac config.AlertConfig) {
+	d.mu.Lock()
+	d.alerts = cloneAlertConfig(ac)
+	d.mu.Unlock()
+}
+
+func (d *Detector) getAlerts() config.AlertConfig {
+	d.mu.Lock()
+	ac := d.alerts
+	d.mu.Unlock()
+	return ac
 }
 
 func (d *Detector) SetOnAlert(fn func(store.Alert)) {
@@ -67,7 +85,7 @@ func (d *Detector) HandleBlocked(ev core.BlockedEvent) {
 
 // Evaluate runs 1-minute heuristic checks across all active user snapshots.
 func (d *Detector) Evaluate(snaps []core.UserWindowSnapshot, now time.Time) []store.Alert {
-	ac := d.cfg.Alerts
+	ac := d.getAlerts()
 	medianConns := medianActiveConns(snaps)
 	var emitted []store.Alert
 
@@ -101,6 +119,9 @@ func (d *Detector) Evaluate(snaps []core.UserWindowSnapshot, now time.Time) []st
 		if s.DistinctDsts5m >= ac.PortScan5m {
 			msg := fmt.Sprintf("用户 %s 近 5 分钟连接 %d 个不同目标地址/端口，疑似扫描或异常探测",
 				s.User, s.DistinctDsts5m)
+			if len(s.TopScanDsts5m) > 0 {
+				msg += fmt.Sprintf("（Top 目标: %s）", strings.Join(s.TopScanDsts5m, ", "))
+			}
 			if a, ok := d.emit(s.User, "port_scan", msg, now); ok {
 				emitted = append(emitted, a)
 			}
@@ -115,7 +136,7 @@ func (d *Detector) Evaluate(snaps []core.UserWindowSnapshot, now time.Time) []st
 				}
 				break
 			}
-			if cnt >= ac.SameDomain5m && !d.isWhitelistedDomain(dom) {
+			if cnt >= ac.SameDomain5m && !isWhitelistedDomain(dom, ac.DomainWhitelist) {
 				msg := fmt.Sprintf("用户 %s 近 5 分钟向域名 %s 发起 %d 次连接，疑似批量注册/脚本/高频薅羊毛",
 					s.User, dom, cnt)
 				if a, ok := d.emit(s.User, "same_domain", msg, now); ok {
@@ -152,9 +173,11 @@ func (d *Detector) Evaluate(snaps []core.UserWindowSnapshot, now time.Time) []st
 		activeHours := 0
 		var conns24 int64
 		for _, b := range s.Hours24 {
-			if b.HourKey > nowHour-24 && b.HourKey <= nowHour && b.Conns > 0 {
-				activeHours++
+			if b.HourKey > nowHour-24 && b.HourKey <= nowHour {
 				conns24 += b.Conns
+				if b.Active() {
+					activeHours++
+				}
 			}
 		}
 		if activeHours >= ac.Auto24hActiveHours && conns24 >= int64(ac.Auto24hMinConns) {
@@ -175,9 +198,12 @@ func (d *Detector) EmitCustom(user, alertType, summary string, now time.Time) (s
 
 func (d *Detector) emit(user, alertType, summary string, now time.Time) (store.Alert, bool) {
 	key := user + "|" + alertType
-	cooldown := time.Duration(d.cfg.Alerts.CooldownMinutes) * time.Minute
 
 	d.mu.Lock()
+	cooldown := time.Duration(d.alerts.CooldownMinutes) * time.Minute
+	if alertType == "auto_24h" && cooldown < 24*time.Hour {
+		cooldown = 24 * time.Hour
+	}
 	if last, ok := d.lastAlert[key]; ok && now.Sub(last) < cooldown {
 		d.mu.Unlock()
 		return store.Alert{}, false
@@ -201,9 +227,9 @@ func (d *Detector) emit(user, alertType, summary string, now time.Time) (store.A
 	return a, true
 }
 
-func (d *Detector) isWhitelistedDomain(dom string) bool {
+func isWhitelistedDomain(dom string, whitelist []string) bool {
 	dom = strings.ToLower(strings.TrimSpace(dom))
-	for _, w := range d.cfg.Alerts.DomainWhitelist {
+	for _, w := range whitelist {
 		w = strings.ToLower(strings.TrimSpace(w))
 		if w == "" {
 			continue

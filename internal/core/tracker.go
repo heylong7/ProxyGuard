@@ -34,6 +34,10 @@ type HourBucket struct {
 	Bytes   int64
 }
 
+func (b HourBucket) Active() bool {
+	return b.Conns >= 20 || b.Bytes >= 1<<20
+}
+
 type UserWindowSnapshot struct {
 	User             string
 	ActiveConns      int
@@ -41,6 +45,7 @@ type UserWindowSnapshot struct {
 	SourceIPs10m     []string
 	DomainConns5m    map[string]int
 	DistinctDsts5m   int
+	TopScanDsts5m    []string
 	RecentBytesDelta int64
 	SpeedLimitMbps   int
 	Hours24          [24]HourBucket
@@ -362,7 +367,13 @@ func (t *Tracker) admitAndRecord(user string, metadata adapter.InboundContext, b
 	if domain == "" && metadata.Destination.IsValid() {
 		domain = metadata.Destination.AddrString()
 	}
-	dstStr := metadata.Destination.String()
+	dstStr := ""
+	if metadata.Destination.IsValid() {
+		port := metadata.Destination.Port
+		if (port != 80 && port != 443) || (metadata.Destination.IsIP() && metadata.Domain == "") {
+			dstStr = metadata.Destination.String()
+		}
+	}
 
 	t.mu.Lock()
 	ur := t.getOrCreateLocked(user)
@@ -546,7 +557,7 @@ func (t *Tracker) SnapshotWindows(lastDeltas map[string]int64) []UserWindowSnaps
 			Hours24:          ur.hours,
 		}
 		ipSet := make(map[string]struct{})
-		dstSet := make(map[string]struct{})
+		dstCounts := make(map[string]int)
 		for _, s := range t.samples[name] {
 			if s.ts >= cutoff10m && s.sourceIP != "" {
 				ipSet[s.sourceIP] = struct{}{}
@@ -557,7 +568,7 @@ func (t *Tracker) SnapshotWindows(lastDeltas map[string]int64) []UserWindowSnaps
 					snap.DomainConns5m[s.domain]++
 				}
 				if s.dst != "" {
-					dstSet[s.dst] = struct{}{}
+					dstCounts[s.dst]++
 				}
 			}
 		}
@@ -565,7 +576,26 @@ func (t *Tracker) SnapshotWindows(lastDeltas map[string]int64) []UserWindowSnaps
 			snap.SourceIPs10m = append(snap.SourceIPs10m, ip)
 		}
 		sort.Strings(snap.SourceIPs10m)
-		snap.DistinctDsts5m = len(dstSet)
+		snap.DistinctDsts5m = len(dstCounts)
+		if len(dstCounts) > 0 {
+			type dstHit struct {
+				dst   string
+				count int
+			}
+			hits := make([]dstHit, 0, len(dstCounts))
+			for d, c := range dstCounts {
+				hits = append(hits, dstHit{dst: d, count: c})
+			}
+			sort.Slice(hits, func(i, j int) bool { return hits[i].count > hits[j].count })
+			limit := 3
+			if len(hits) < limit {
+				limit = len(hits)
+			}
+			snap.TopScanDsts5m = make([]string, limit)
+			for i := 0; i < limit; i++ {
+				snap.TopScanDsts5m[i] = hits[i].dst
+			}
+		}
 		out = append(out, snap)
 	}
 	return out

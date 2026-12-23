@@ -103,7 +103,7 @@ type RuleSetConfig struct {
 }
 
 type AlertConfig struct {
-	DomainWhitelist      []string `yaml:"domain_whitelist,omitempty"`
+	DomainWhitelist      []string `yaml:"domain_whitelist"`
 	CooldownMinutes      int      `yaml:"cooldown_minutes"`
 	MaxSourceIPs10m      int      `yaml:"max_source_ips_10m"`
 	EnforceMaxIPs        bool     `yaml:"enforce_max_ips"`
@@ -192,7 +192,7 @@ func Default() *Config {
 			SustainedBWMinutes:   30,
 			SustainedBWMbps:      30,
 			Auto24hActiveHours:   22,
-			Auto24hMinConns:      500,
+			Auto24hMinConns:      2000,
 		},
 		Backup: BackupConfig{
 			Dir: DefaultBackupDir,
@@ -258,7 +258,7 @@ func (c *Config) ApplyDefaults() {
 	if c.Protocols.Shadowsocks.Method == "" {
 		c.Protocols.Shadowsocks.Method = def.Protocols.Shadowsocks.Method
 	}
-	if len(c.Alerts.DomainWhitelist) == 0 {
+	if c.Alerts.DomainWhitelist == nil {
 		c.Alerts.DomainWhitelist = def.Alerts.DomainWhitelist
 	}
 	if c.Alerts.CooldownMinutes <= 0 {

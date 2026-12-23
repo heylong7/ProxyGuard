@@ -489,3 +489,42 @@ func TestTrackerPacketKickWhileThrottledAndEnforceMaxIPs(t *testing.T) {
 	}
 	_ = wrapped.Close()
 }
+
+func TestTrackerPortScanFiltering(t *testing.T) {
+	tr := NewTracker(0)
+	tr.SyncUsers([]store.User{{Name: "alice", Enabled: true}}, 0, time.Now().Unix())
+
+	record := func(domain string, dst M.Socksaddr) {
+		c1, c2 := net.Pipe()
+		wrapped := tr.RoutedConnection(context.Background(), c1, adapter.InboundContext{
+			User:        "alice",
+			Source:      M.SocksaddrFrom(netip.MustParseAddr("198.51.100.1"), 1234),
+			Domain:      domain,
+			Destination: dst,
+		}, nil, nil)
+		_ = wrapped.Close()
+		_ = c2.Close()
+	}
+
+	// Normal web requests on 80/443 with domain (or FQDN destination) should not count toward port_scan.
+	record("ocsp.digicert.cn", M.ParseSocksaddrHostPort("1.2.3.4", 80))
+	record("cdn.example.com", M.ParseSocksaddrHostPort("1.2.3.5", 443))
+	record("", M.ParseSocksaddrHostPort("unsniffed.example.com", 443))
+
+	// Pure IP on 443 and non-web ports should count toward port_scan.
+	record("", M.ParseSocksaddrHostPort("203.0.113.10", 443))
+	record("", M.ParseSocksaddrHostPort("203.0.113.11", 22))
+	record("", M.ParseSocksaddrHostPort("203.0.113.11", 22))
+	record("db.example.com", M.ParseSocksaddrHostPort("db.example.com", 3306))
+
+	snaps := tr.SnapshotWindows(nil)
+	if len(snaps) != 1 {
+		t.Fatalf("expected 1 snapshot, got %d", len(snaps))
+	}
+	if snaps[0].DistinctDsts5m != 3 {
+		t.Fatalf("expected 3 scan targets, got %d (%v)", snaps[0].DistinctDsts5m, snaps[0].TopScanDsts5m)
+	}
+	if len(snaps[0].TopScanDsts5m) != 3 || snaps[0].TopScanDsts5m[0] != "203.0.113.11:22" {
+		t.Fatalf("expected top scan target 203.0.113.11:22, got %v", snaps[0].TopScanDsts5m)
+	}
+}
