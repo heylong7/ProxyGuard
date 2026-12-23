@@ -400,7 +400,7 @@ func (in *Investigator) toolUserActivity(user string, hours int) string {
 	hourly := make([]hourItem, 0, len(rawHours))
 	for _, b := range rawHours {
 		hourly = append(hourly, hourItem{
-			Hour:  time.Unix(b.HourKey*3600, 0).In(loc).Format("01-02 15:00"),
+			Hour:  time.Unix(b.HourKey*3600, 0).In(loc).Format("01-02 15:04"),
 			Conns: b.Conns,
 			Bytes: b.Bytes,
 		})

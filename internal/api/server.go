@@ -692,7 +692,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	prevCfg := *s.cfg
-	prevCfg.Alerts.DomainWhitelist = append([]string(nil), s.cfg.Alerts.DomainWhitelist...)
+	prevCfg.Alerts.DomainWhitelist = append([]string{}, s.cfg.Alerts.DomainWhitelist...)
 	nextCfg := prevCfg
 	nextCfg.PublicHost = req.PublicHost
 	nextCfg.DefaultSpeedMbps = req.DefaultSpeedMbps
