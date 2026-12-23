@@ -114,6 +114,7 @@ func runServe(cfgPath string) error {
 	defer sched.Stop()
 
 	srv := api.NewServer(cfgPath, cfg, st, eng, hostGuard, backupFn)
+	srv.SetDetector(detector)
 	srv.SetOnSettingsChange(reloadBot)
 	if err := srv.Start(); err != nil {
 		return err

@@ -13,6 +13,7 @@ import (
 	"proxy-guard/internal/core"
 	"proxy-guard/internal/store"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
@@ -24,6 +25,15 @@ const (
 	addUserOption = "__add_user__"
 )
 
+var defaultFormTheme = huh.ThemeCharm()
+
+func runForm(groups ...*huh.Group) error {
+	return huh.NewForm(groups...).
+		WithTheme(defaultFormTheme).
+		WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithFPS(20)).
+		Run()
+}
+
 func runMainMenu(cfgPath string, client *api.Client) error {
 	for {
 		var action string
@@ -34,7 +44,7 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 				huh.NewOption("2. 查看状态与全员列表", "status"),
 				huh.NewOption("3. 用户管理", "users"),
 				huh.NewOption("4. 协议管理", "protocols"),
-				huh.NewOption("5. 域名黑名单", "block"),
+				huh.NewOption("5. 域名黑白名单", "domains"),
 				huh.NewOption("0. 退出", "exit"),
 			).
 			Value(&action).
@@ -53,8 +63,8 @@ func runMainMenu(cfgPath string, client *api.Client) error {
 			runErr = menuManageUser(client)
 		case "protocols":
 			runErr = menuProtocols(client)
-		case "block":
-			runErr = menuBlockedDomains(client)
+		case "domains":
+			runErr = menuDomainLists(client)
 		}
 		if runErr != nil && !errors.Is(runErr, huh.ErrUserAborted) {
 			fmt.Printf("操作失败: %v\n", runErr)
@@ -107,7 +117,7 @@ func menuAddUser(client *api.Client) error {
 	speedStr = "30"
 	expireStr = "30d"
 
-	err := huh.NewForm(
+	err := runForm(
 		huh.NewGroup(
 			huh.NewInput().Title("用户名").Placeholder("例如 alice").Value(&name).Validate(func(s string) error {
 				if strings.TrimSpace(s) == "" {
@@ -120,7 +130,7 @@ func menuAddUser(client *api.Client) error {
 			huh.NewInput().Title("有效期（如 30d / 2027-01-01 / never）").Value(&expireStr),
 			huh.NewInput().Title("自定义 UUID（留空自动生成，迁移老用户时可填）").Value(&customUUID),
 		),
-	).Run()
+	)
 	if err != nil {
 		return err
 	}
@@ -265,13 +275,13 @@ func menuManageUser(client *api.Client) error {
 
 func menuEditUser(client *api.Client, name string) error {
 	var trafficStr, speedStr, expireStr string
-	err := huh.NewForm(
+	err := runForm(
 		huh.NewGroup(
 			huh.NewInput().Title("新月流量上限（留空不改，0 不限，如 200G）").Value(&trafficStr),
 			huh.NewInput().Title("新限速 Mbps（留空不改，0 不限，如 50）").Value(&speedStr),
 			huh.NewInput().Title("续期或改到期（留空不改，如 +30d / 2027-06-01 / never）").Value(&expireStr),
 		),
-	).Run()
+	)
 	if err != nil {
 		return err
 	}
@@ -332,11 +342,11 @@ func menuProtocols(client *api.Client) error {
 	switch target {
 	case "vless":
 		portStr := strconv.Itoa(int(p.VLESS.ListenPort))
-		err = huh.NewForm(huh.NewGroup(
+		err = runForm(huh.NewGroup(
 			huh.NewConfirm().Title("启用 VLESS-Reality").Value(&p.VLESS.Enabled),
 			huh.NewInput().Title("监听端口").Value(&portStr),
 			huh.NewInput().Title("Reality 伪装域名 (SNI)").Value(&p.VLESS.RealityServer),
-		)).Run()
+		))
 		if err == nil {
 			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
 				p.VLESS.ListenPort = uint16(port)
@@ -344,13 +354,13 @@ func menuProtocols(client *api.Client) error {
 		}
 	case "hy2":
 		portStr := strconv.Itoa(int(p.Hysteria2.ListenPort))
-		err = huh.NewForm(huh.NewGroup(
+		err = runForm(huh.NewGroup(
 			huh.NewConfirm().Title("启用 Hysteria2").Value(&p.Hysteria2.Enabled),
 			huh.NewInput().Title("监听端口 (UDP)").Value(&portStr),
 			huh.NewInput().Title("证书域名 (SNI)").Value(&p.Hysteria2.SNI),
 			huh.NewInput().Title("证书路径 (certificate_path)").Value(&p.Hysteria2.CertPath),
 			huh.NewInput().Title("私钥路径 (key_path)").Value(&p.Hysteria2.KeyPath),
-		)).Run()
+		))
 		if err == nil {
 			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
 				p.Hysteria2.ListenPort = uint16(port)
@@ -358,10 +368,10 @@ func menuProtocols(client *api.Client) error {
 		}
 	case "ss":
 		portStr := strconv.Itoa(int(p.Shadowsocks.ListenPort))
-		err = huh.NewForm(huh.NewGroup(
+		err = runForm(huh.NewGroup(
 			huh.NewConfirm().Title("启用 Shadowsocks-2022").Value(&p.Shadowsocks.Enabled),
 			huh.NewInput().Title("监听端口").Value(&portStr),
-		)).Run()
+		))
 		if err == nil {
 			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
 				p.Shadowsocks.ListenPort = uint16(port)
@@ -369,13 +379,13 @@ func menuProtocols(client *api.Client) error {
 		}
 	case "trojan":
 		portStr := strconv.Itoa(int(p.Trojan.ListenPort))
-		err = huh.NewForm(huh.NewGroup(
+		err = runForm(huh.NewGroup(
 			huh.NewConfirm().Title("启用 Trojan").Value(&p.Trojan.Enabled),
 			huh.NewInput().Title("监听端口").Value(&portStr),
 			huh.NewInput().Title("证书域名 (SNI)").Value(&p.Trojan.SNI),
 			huh.NewInput().Title("证书路径 (certificate_path)").Value(&p.Trojan.CertPath),
 			huh.NewInput().Title("私钥路径 (key_path)").Value(&p.Trojan.KeyPath),
-		)).Run()
+		))
 		if err == nil {
 			if port, perr := strconv.Atoi(portStr); perr == nil && port > 0 {
 				p.Trojan.ListenPort = uint16(port)
@@ -389,6 +399,112 @@ func menuProtocols(client *api.Client) error {
 		return err
 	}
 	fmt.Println("协议配置已更新并自动同步全部用户。")
+	return nil
+}
+
+func menuDomainLists(client *api.Client) error {
+	for {
+		var op string
+		err := huh.NewSelect[string]().
+			Title("域名黑白名单").
+			Options(
+				huh.NewOption("域名黑名单（拦截访问）", "block"),
+				huh.NewOption("告警白名单（免同域名高频告警）", "whitelist"),
+				huh.NewOption("← 返回上一页", backOption),
+			).
+			Value(&op).
+			Run()
+		if err != nil {
+			if errors.Is(err, huh.ErrUserAborted) {
+				return nil
+			}
+			return err
+		}
+		if op == backOption {
+			return nil
+		}
+		var subErr error
+		switch op {
+		case "block":
+			subErr = menuBlockedDomains(client)
+		case "whitelist":
+			subErr = menuAlertWhitelist(client)
+		}
+		if subErr != nil && !errors.Is(subErr, huh.ErrUserAborted) {
+			fmt.Printf("操作失败: %v\n", subErr)
+		}
+		fmt.Println()
+	}
+}
+
+func menuAlertWhitelist(client *api.Client) error {
+	cur, err := client.GetSettings()
+	if err != nil {
+		return err
+	}
+	var list []string
+	if cur.AlertDomainWhitelist != nil {
+		list = append(list, (*cur.AlertDomainWhitelist)...)
+	}
+	fmt.Printf("当前告警白名单 (%d): %s\n", len(list), strings.Join(list, ", "))
+
+	var op string
+	if err := huh.NewSelect[string]().
+		Title("告警白名单（免同域名高频告警）").
+		Options(
+			huh.NewOption("添加白名单域名或 IP", "add"),
+			huh.NewOption("移除白名单项", "del"),
+			huh.NewOption("← 返回上一页", backOption),
+		).
+		Value(&op).
+		Run(); err != nil || op == backOption {
+		return nil
+	}
+
+	switch op {
+	case "add":
+		var item string
+		if err := runForm(huh.NewGroup(
+			huh.NewInput().Title("输入域名或 IP（如 landing.example.com 或 1.2.3.4）").Value(&item),
+		)); err != nil {
+			return err
+		}
+		item = strings.ToLower(strings.TrimSpace(item))
+		if item == "" {
+			return nil
+		}
+		next := append(list, item)
+		cur.AlertDomainWhitelist = &next
+		if _, err := client.UpdateSettings(*cur); err != nil {
+			return err
+		}
+		fmt.Printf("已加入告警白名单 %s 并实时生效\n", item)
+	case "del":
+		if len(list) == 0 {
+			fmt.Println("当前没有告警白名单。")
+			return nil
+		}
+		opts := make([]huh.Option[string], 0, len(list)+1)
+		for _, d := range list {
+			opts = append(opts, huh.NewOption(d, d))
+		}
+		opts = append(opts, huh.NewOption("← 返回上一页", backOption))
+		var item string
+		if err := huh.NewSelect[string]().Title("选择要移除的白名单项").Options(opts...).Value(&item).Run(); err != nil || item == backOption {
+			return err
+		}
+		filtered := make([]string, 0, len(list))
+		for _, d := range list {
+			if !strings.EqualFold(d, item) {
+				filtered = append(filtered, d)
+			}
+		}
+		cur.AlertDomainWhitelist = &filtered
+		if _, err := client.UpdateSettings(*cur); err != nil {
+			return err
+		}
+		fmt.Printf("已从告警白名单移除 %s 并实时生效\n", item)
+	}
 	return nil
 }
 
@@ -415,7 +531,9 @@ func menuBlockedDomains(client *api.Client) error {
 	switch op {
 	case "add":
 		var dom string
-		if err := huh.NewInput().Title("输入域名（例如 ping0.cc）").Value(&dom).Run(); err != nil {
+		if err := runForm(huh.NewGroup(
+			huh.NewInput().Title("输入域名（例如 ping0.cc）").Value(&dom),
+		)); err != nil {
 			return err
 		}
 		_, err := client.AddBlocked(dom)
@@ -458,7 +576,7 @@ func menuTelegramLLM(client *api.Client) error {
 	adminIDsStr := strings.Join(idParts, ", ")
 	apiType, _ := config.NormalizeLLMAPIType(cur.LLM.APIType)
 
-	err = huh.NewForm(huh.NewGroup(
+	err = runForm(huh.NewGroup(
 		huh.NewInput().Title("Telegram Bot Token（留空关闭 Bot）").Value(&cur.Telegram.BotToken),
 		huh.NewInput().Title("Telegram 管理员 ID（多个用逗号分隔，如 123456789）").Value(&adminIDsStr),
 		huh.NewSelect[string]().Title("LLM 接口协议").Options(
@@ -466,9 +584,9 @@ func menuTelegramLLM(client *api.Client) error {
 			huh.NewOption("Responses API (/responses)", config.LLMAPIResponses),
 		).Value(&apiType),
 		huh.NewInput().Title("LLM Base URL（留空默认 OpenAI 官方，如 https://api.openai.com/v1）").Value(&cur.LLM.BaseURL),
-		huh.NewInput().Title("LLM API Key（留空关闭 AI 查案）").Value(&cur.LLM.APIKey),
-		huh.NewInput().Title("LLM 模型名（如 gpt-4.1-mini）").Value(&cur.LLM.Model),
-	)).Run()
+		huh.NewInput().Title("LLM API Key").Value(&cur.LLM.APIKey),
+		huh.NewInput().Title("LLM 模型名").Value(&cur.LLM.Model),
+	))
 	if err != nil {
 		return err
 	}
@@ -500,14 +618,14 @@ func menuSubscription(client *api.Client) error {
 	if err != nil {
 		return err
 	}
-	err = huh.NewForm(huh.NewGroup(
+	err = runForm(huh.NewGroup(
 		huh.NewInput().
 			Title("订阅接口监听地址（留空关闭；跨机读取填如 :2096，本机反代填 127.0.0.1:2096）").
 			Value(&cur.Subscription.Listen),
 		huh.NewInput().
 			Title("对外访问前缀 Base URL（可选，配了反代域名填如 https://sub.example.com，留空按公网 IP+端口拼接）").
 			Value(&cur.Subscription.BaseURL),
-	)).Run()
+	))
 	if err != nil {
 		return err
 	}
@@ -533,7 +651,7 @@ func menuBaseBilling(client *api.Client) error {
 	defaultSpeedStr := strconv.Itoa(cur.DefaultSpeedMbps)
 	stopAt95 := cur.Billing.ShouldStopAt95()
 
-	err = huh.NewForm(huh.NewGroup(
+	err = runForm(huh.NewGroup(
 		huh.NewInput().Title("服务器公网 IP 或域名（用于生成分享与订阅链接）").Value(&cur.PublicHost),
 		huh.NewSelect[string]().Title("VPS 流量计费口径").Options(
 			huh.NewOption("双向合计 (in_plus_out)", "in_plus_out"),
@@ -544,7 +662,7 @@ func menuBaseBilling(client *api.Client) error {
 		huh.NewInput().Title("机器每月总流量上限 GB（0 不限）").Value(&limitGBStr),
 		huh.NewConfirm().Title("机器月流量达 95% 自动停代理（选 No 则仅发 TG 提醒不停服）").Value(&stopAt95),
 		huh.NewInput().Title("默认单用户限速 Mbps（0 不限）").Value(&defaultSpeedStr),
-	)).Run()
+	))
 	if err != nil {
 		return err
 	}
@@ -611,7 +729,7 @@ func runInitWizard(cfgPath string) error {
 	enableVLESS := cfg.Protocols.VLESS.Enabled || !doImport
 	enableSS := cfg.Protocols.Shadowsocks.Enabled
 
-	err := huh.NewForm(
+	err := runForm(
 		huh.NewGroup(
 			huh.NewInput().Title("服务器公网 IP 或域名（用于生成分享链接）").Value(&host),
 			huh.NewSelect[string]().Title("VPS 流量计费口径").Options(
@@ -625,7 +743,7 @@ func runInitWizard(cfgPath string) error {
 			huh.NewConfirm().Title("启用 VLESS-Reality（自动生成密钥）").Value(&enableVLESS),
 			huh.NewConfirm().Title("启用 Shadowsocks-2022（自动生成主密钥）").Value(&enableSS),
 		),
-	).Run()
+	)
 	if err != nil {
 		return err
 	}

@@ -90,12 +90,13 @@ type BackupResponse struct {
 }
 
 type SettingsPayload struct {
-	PublicHost       string                    `json:"public_host"`
-	DefaultSpeedMbps int                       `json:"default_speed_mbps"`
-	Billing          config.BillingConfig      `json:"billing"`
-	Telegram         config.TelegramConfig     `json:"telegram"`
-	LLM              config.LLMConfig          `json:"llm"`
-	Subscription     config.SubscriptionConfig `json:"subscription"`
+	PublicHost           string                    `json:"public_host"`
+	DefaultSpeedMbps     int                       `json:"default_speed_mbps"`
+	Billing              config.BillingConfig      `json:"billing"`
+	Telegram             config.TelegramConfig     `json:"telegram"`
+	LLM                  config.LLMConfig          `json:"llm"`
+	Subscription         config.SubscriptionConfig `json:"subscription"`
+	AlertDomainWhitelist *[]string                 `json:"alert_domain_whitelist,omitempty"`
 }
 
 type Server struct {
@@ -105,6 +106,7 @@ type Server struct {
 	store            *store.Store
 	engine           *core.Engine
 	host             *guard.HostGuard
+	detector         *guard.Detector
 	backupFunc       func(outPath string) (string, error)
 	onSettingsChange func(*config.Config) error
 	subSrv           *SubServer
@@ -147,6 +149,12 @@ func NewServer(cfgPath string, cfg *config.Config, st *store.Store, eng *core.En
 func (s *Server) SetOnSettingsChange(fn func(*config.Config) error) {
 	s.mu.Lock()
 	s.onSettingsChange = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) SetDetector(d *guard.Detector) {
+	s.mu.Lock()
+	s.detector = d
 	s.mu.Unlock()
 }
 
@@ -634,13 +642,15 @@ func (s *Server) handleUpdateProtocols(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
+	wl := append([]string{}, s.cfg.Alerts.DomainWhitelist...)
 	resp := SettingsPayload{
-		PublicHost:       s.cfg.PublicHost,
-		DefaultSpeedMbps: s.cfg.DefaultSpeedMbps,
-		Billing:          s.cfg.Billing,
-		Telegram:         s.cfg.Telegram,
-		LLM:              s.cfg.LLM,
-		Subscription:     s.cfg.Subscription,
+		PublicHost:           s.cfg.PublicHost,
+		DefaultSpeedMbps:     s.cfg.DefaultSpeedMbps,
+		Billing:              s.cfg.Billing,
+		Telegram:             s.cfg.Telegram,
+		LLM:                  s.cfg.LLM,
+		Subscription:         s.cfg.Subscription,
+		AlertDomainWhitelist: &wl,
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
@@ -682,6 +692,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	prevCfg := *s.cfg
+	prevCfg.Alerts.DomainWhitelist = append([]string(nil), s.cfg.Alerts.DomainWhitelist...)
 	nextCfg := prevCfg
 	nextCfg.PublicHost = req.PublicHost
 	nextCfg.DefaultSpeedMbps = req.DefaultSpeedMbps
@@ -689,6 +700,23 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	nextCfg.Telegram = req.Telegram
 	nextCfg.LLM = req.LLM
 	nextCfg.Subscription = req.Subscription
+	if req.AlertDomainWhitelist != nil {
+		wl := make([]string, 0, len(*req.AlertDomainWhitelist))
+		seen := make(map[string]struct{}, len(*req.AlertDomainWhitelist))
+		for _, raw := range *req.AlertDomainWhitelist {
+			d := strings.ToLower(strings.TrimSpace(raw))
+			if d == "" {
+				continue
+			}
+			if _, ok := seen[d]; ok {
+				continue
+			}
+			seen[d] = struct{}{}
+			wl = append(wl, d)
+		}
+		sort.Strings(wl)
+		nextCfg.Alerts.DomainWhitelist = wl
+	}
 	nextCfg.ApplyDefaults()
 	if err := config.Save(s.cfgPath, &nextCfg); err != nil {
 		s.mu.Unlock()
@@ -697,6 +725,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	*s.cfg = nextCfg
 	cb := s.onSettingsChange
+	det := s.detector
 	s.mu.Unlock()
 
 	if err := s.subSrv.Reload(&nextCfg); err != nil {
@@ -723,18 +752,23 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if s.host != nil {
 		s.host.UpdateBilling(nextCfg.Billing)
 	}
+	if det != nil {
+		det.UpdateAlerts(nextCfg.Alerts)
+	}
 	if nextCfg.DefaultSpeedMbps != prevCfg.DefaultSpeedMbps && s.engine != nil {
 		if users, err := s.store.ListUsers(); err == nil {
 			s.engine.Tracker().SyncUsers(users, nextCfg.DefaultSpeedMbps, time.Now().Unix())
 		}
 	}
+	wl := append([]string{}, nextCfg.Alerts.DomainWhitelist...)
 	writeJSON(w, http.StatusOK, SettingsPayload{
-		PublicHost:       nextCfg.PublicHost,
-		DefaultSpeedMbps: nextCfg.DefaultSpeedMbps,
-		Billing:          nextCfg.Billing,
-		Telegram:         nextCfg.Telegram,
-		LLM:              nextCfg.LLM,
-		Subscription:     nextCfg.Subscription,
+		PublicHost:           nextCfg.PublicHost,
+		DefaultSpeedMbps:     nextCfg.DefaultSpeedMbps,
+		Billing:              nextCfg.Billing,
+		Telegram:             nextCfg.Telegram,
+		LLM:                  nextCfg.LLM,
+		Subscription:         nextCfg.Subscription,
+		AlertDomainWhitelist: &wl,
 	})
 }
 

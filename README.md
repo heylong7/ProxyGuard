@@ -18,7 +18,7 @@
   - 静态拦截：BT、内网地址、SMTP 25 端口、Google 定位上报域名（防送中，命中即告警提醒关闭定位）、自定义黑名单域名（如 `ping0.cc`、`ipqualityscore.com`）。
   - 行为告警：多来源 IP（疑似多人共享/中转）、并发连接暴增、端口/地址扫描、非白名单高频单域名、长期跑满带宽、24 小时持续自动化活动。
 - **平滑兼容 233boy / 旧版 v0.1**：`pg init` 可自动读取 `/etc/sing-box/conf/*.json` 与旧版配置一键导入接管；`install.sh --uninstall` 可恢复启用原 `sing-box` 服务。
-- **交互菜单热配置 + Telegram 运维 + AI 免 SSH 查案**：菜单内可直接热修改协议、黑名单、Telegram/LLM、订阅接口与基础账期配置（不中断代理连接）；支持 `age` 公钥流式加密备份与 OpenAI 兼容接口查案。
+- **交互菜单热配置 + Telegram 运维 + AI 免 SSH 查案**：菜单内可直接热修改协议、域名黑白名单、Telegram/LLM、订阅接口与基础账期配置（不中断代理连接）；支持 `age` 公钥流式加密备份与 OpenAI 兼容接口查案。
 
 ## 一键安装
 
@@ -38,7 +38,7 @@ curl -fsSL https://github.com/heylong7/ProxyGuard/raw/main/install.sh | sh
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `pg` | 打开交互主菜单（1.基础配置 / 2.状态与列表 / 3.用户管理 / 4.协议管理 / 5.域名黑名单） |
+| `pg` | 打开交互主菜单（1.基础配置 / 2.状态与列表 / 3.用户管理 / 4.协议管理 / 5.域名黑白名单） |
 | `pg init` | 初始化生成 `config.yaml`（自动生成密钥，支持导入 233boy 配置） |
 | `pg serve` | 启动后台服务（由 systemd / OpenRC 托管） |
 | `pg status [user]` | 查看机器负载（CPU、内存、本月总流量）与全员状态表 |
