@@ -24,7 +24,7 @@ ProxyGuard v0.2 独立一键部署脚本（内嵌 sing-box，支持 systemd / Al
   bash <(curl -fsSL https://github.com/${DEFAULT_REPO}/raw/main/install.sh) [选项]
 
 选项:
-  -v, --version <tag>     安装指定版本（默认 latest，例如 v0.2.0-beta.2）
+  -v, --version <tag>     安装指定版本（默认 latest，例如 v0.2.0）
       --repo <owner/repo> 指定 GitHub 仓库（默认 ${DEFAULT_REPO}）
       --local <path>      使用本地已编译二进制安装
       --ssh-alert         配置 Linux pam_exec：SSH 登录成功即时推送 Telegram
