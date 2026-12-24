@@ -112,10 +112,13 @@ func TestDetectorHeuristicsWhitelistAndCooldown(t *testing.T) {
 			t.Fatalf("expected port_scan summary to contain top targets, got %q", a.Summary)
 		}
 	}
-	for _, want := range []string{"multi_ip", "high_conns", "port_scan", "same_domain", "auto_24h"} {
+	for _, want := range []string{"multi_ip", "high_conns", "port_scan", "same_domain"} {
 		if !seen[want] {
 			t.Fatalf("expected alert %s in first evaluation, got %v", want, seen)
 		}
+	}
+	if seen["auto_24h"] {
+		t.Fatal("auto_24h alert should be disabled")
 	}
 	if seen["sustained_bw"] {
 		t.Fatal("sustained_bw should not trigger after only 1 minute")
@@ -133,21 +136,6 @@ func TestDetectorHeuristicsWhitelistAndCooldown(t *testing.T) {
 	}, now.Add(2*time.Minute))
 	if len(alerts3) != 0 {
 		t.Fatalf("expected whitelisted domain to produce 0 alerts, got %+v", alerts3)
-	}
-
-	// auto_24h: low-volume keepalive hours (<20 conns and <1MB) should not trigger,
-	// and real auto_24h alerts should respect 24h cooldown instead of 15m.
-	var heartbeat [24]core.HourBucket
-	for i := 0; i < 23; i++ {
-		hk := nowHour - int64(i)
-		heartbeat[int(hk%24)] = core.HourBucket{HourKey: hk, Conns: 5, Bytes: 64 * 1024}
-	}
-	if got := det.Evaluate([]core.UserWindowSnapshot{{User: "idle", Hours24: heartbeat}}, now); len(got) != 0 {
-		t.Fatalf("expected heartbeat-only hours to produce 0 alerts, got %+v", got)
-	}
-	// alice triggered auto_24h at `now`; 1h later (>15m cooldown) it must still be suppressed.
-	if got := det.Evaluate([]core.UserWindowSnapshot{{User: "alice", Hours24: hours}}, now.Add(time.Hour)); len(got) != 0 {
-		t.Fatalf("expected auto_24h to stay suppressed within 24h, got %+v", got)
 	}
 }
 

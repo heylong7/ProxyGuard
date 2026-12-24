@@ -21,7 +21,6 @@ import (
 
 type Bot struct {
 	tb         *tele.Bot
-	cfg        *config.Config
 	store      *store.Store
 	engine     *core.Engine
 	host       *guard.HostGuard
@@ -30,7 +29,9 @@ type Bot struct {
 	admins     map[int64]bool
 }
 
-func Start(cfg *config.Config, st *store.Store, eng *core.Engine, host *guard.HostGuard, ai *llm.Investigator, backupFn func(string) (string, error)) (*Bot, error) {
+// New initializes the Telegram bot (getMe + handlers + commands) without starting polling yet.
+// Call Run() to begin long polling after the caller confirms this instance is active.
+func New(cfg *config.Config, st *store.Store, eng *core.Engine, host *guard.HostGuard, ai *llm.Investigator, backupFn func(string) (string, error)) (*Bot, error) {
 	if strings.TrimSpace(cfg.Telegram.BotToken) == "" || len(cfg.Telegram.AdminIDs) == 0 {
 		return nil, nil
 	}
@@ -48,7 +49,6 @@ func Start(cfg *config.Config, st *store.Store, eng *core.Engine, host *guard.Ho
 
 	b := &Bot{
 		tb:         tb,
-		cfg:        cfg,
 		store:      st,
 		engine:     eng,
 		host:       host,
@@ -69,8 +69,13 @@ func Start(cfg *config.Config, st *store.Store, eng *core.Engine, host *guard.Ho
 	}); err != nil {
 		log.Printf("telegram set commands failed: %v", err)
 	}
-	go tb.Start()
 	return b, nil
+}
+
+func (b *Bot) Run() {
+	if b != nil && b.tb != nil {
+		go b.tb.Start()
+	}
 }
 
 func (b *Bot) Stop() {
@@ -362,7 +367,7 @@ func (b *Bot) renewUser(name, spec string) (string, error) {
 		return "", err
 	}
 	if users, err := b.store.ListUsers(); err == nil {
-		b.engine.Tracker().SyncUsers(users, b.cfg.DefaultSpeedMbps, time.Now().Unix())
+		b.engine.Tracker().SyncUsers(users, b.engine.Tracker().DefaultSpeedMbps(), time.Now().Unix())
 	}
 	if expAt == 0 {
 		return "永久", nil
@@ -394,7 +399,7 @@ func (b *Bot) setUserEnabled(name string, enabled bool) error {
 	}
 	users, err := b.store.ListUsers()
 	if err == nil {
-		b.engine.Tracker().SyncUsers(users, b.cfg.DefaultSpeedMbps, time.Now().Unix())
+		b.engine.Tracker().SyncUsers(users, b.engine.Tracker().DefaultSpeedMbps(), time.Now().Unix())
 	}
 	return nil
 }

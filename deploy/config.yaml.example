@@ -75,8 +75,6 @@ alerts:
   port_scan_5m: 200
   sustained_bw_minutes: 30
   sustained_bw_mbps: 30
-  auto_24h_active_hours: 22
-  auto_24h_min_conns: 2000
 
 telegram:
   bot_token: ""

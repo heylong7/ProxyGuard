@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/base64"
 	"fmt"
 	"net"
 	"net/url"
@@ -70,16 +69,14 @@ func BuildShareLinks(cfg *config.Config, u store.User) []ShareLink {
 
 	if cfg.Protocols.Shadowsocks.Enabled {
 		p := cfg.Protocols.Shadowsocks
-		// Shadowsocks-2022 multi-user SIP002 password format: serverPassword:userPassword
-		creds := fmt.Sprintf("%s:%s:%s", p.Method, p.Password, u.SSKey)
-		encoded := base64.URLEncoding.EncodeToString([]byte(creds))
-		uri := &url.URL{
-			Scheme:   "ss",
-			User:     url.User(encoded),
-			Host:     net.JoinHostPort(host, strconv.Itoa(int(p.ListenPort))),
-			Fragment: fmt.Sprintf("%s-ss2022", u.Name),
-		}
-		out = append(out, ShareLink{Protocol: "shadowsocks", URI: uri.String()})
+		// SIP002 for AEAD-2022 (SIP022): plaintext method + percent-encoded "serverKey:userKey"
+		password := url.QueryEscape(p.Password + ":" + u.SSKey)
+		hostPort := net.JoinHostPort(host, strconv.Itoa(int(p.ListenPort)))
+		fragment := (&url.URL{Fragment: fmt.Sprintf("%s-ss2022", u.Name)}).EscapedFragment()
+		out = append(out, ShareLink{
+			Protocol: "shadowsocks",
+			URI:      fmt.Sprintf("ss://%s:%s@%s#%s", p.Method, password, hostPort, fragment),
+		})
 	}
 
 	if cfg.Protocols.Trojan.Enabled {

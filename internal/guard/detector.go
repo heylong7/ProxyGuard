@@ -167,26 +167,6 @@ func (d *Detector) Evaluate(snaps []core.UserWindowSnapshot, now time.Time) []st
 				emitted = append(emitted, a)
 			}
 		}
-
-		// 6. 24 小时自动化 / 爬虫：近 24 小时活跃小时数 >= 22h 且达到最低连接门槛
-		nowHour := now.Unix() / 3600
-		activeHours := 0
-		var conns24 int64
-		for _, b := range s.Hours24 {
-			if b.HourKey > nowHour-24 && b.HourKey <= nowHour {
-				conns24 += b.Conns
-				if b.Active() {
-					activeHours++
-				}
-			}
-		}
-		if activeHours >= ac.Auto24hActiveHours && conns24 >= int64(ac.Auto24hMinConns) {
-			msg := fmt.Sprintf("用户 %s 近 24 小时有 %d 个小时持续活跃（累计 %d 次连接），疑似 24 小时自动化/爬虫",
-				s.User, activeHours, conns24)
-			if a, ok := d.emit(s.User, "auto_24h", msg, now); ok {
-				emitted = append(emitted, a)
-			}
-		}
 	}
 
 	return emitted
@@ -201,9 +181,6 @@ func (d *Detector) emit(user, alertType, summary string, now time.Time) (store.A
 
 	d.mu.Lock()
 	cooldown := time.Duration(d.alerts.CooldownMinutes) * time.Minute
-	if alertType == "auto_24h" && cooldown < 24*time.Hour {
-		cooldown = 24 * time.Hour
-	}
 	if last, ok := d.lastAlert[key]; ok && now.Sub(last) < cooldown {
 		d.mu.Unlock()
 		return store.Alert{}, false
